@@ -82,6 +82,34 @@ function assertPublicHttps(raw: string): URL {
   return url;
 }
 
+function modelsUrl(provider: ProviderId, customBase: string | undefined): string {
+  if (provider === "custom") {
+    const url = assertPublicHttps(customBase || "");
+    const path = url.pathname.replace(/\/$/, "").replace(/\/chat\/completions$/, "");
+    url.pathname = `${path}/models`.replace(/\/{2,}/g, "/");
+    url.search = "";
+    return url.toString();
+  }
+  if (provider === "google") return "https://generativelanguage.googleapis.com/v1beta/models";
+  if (provider === "anthropic") return "https://api.anthropic.com/v1/models";
+  if (provider === "openrouter") return "https://openrouter.ai/api/v1/key";
+  if (provider === "deepseek") return "https://api.deepseek.com/models";
+  const info = providerById(provider);
+  if (!info.base) throw new Error("This provider has no key check.");
+  return `${info.base}/models`;
+}
+
+export async function checkProviderKey(provider: ProviderId, apiKey: string, customBase?: string): Promise<void> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (provider === "google") headers["x-goog-api-key"] = apiKey;
+  else if (provider === "anthropic") {
+    headers["x-api-key"] = apiKey;
+    headers["anthropic-version"] = "2023-06-01";
+  } else headers.Authorization = `Bearer ${apiKey}`;
+  const res = await fetch(modelsUrl(provider, customBase), { headers });
+  if (!res.ok) throw new Error(await errorText(res, apiKey));
+}
+
 function chatUrl(provider: ProviderId, customBase: string | undefined): string {
   if (provider === "custom") {
     const url = assertPublicHttps(customBase || "");

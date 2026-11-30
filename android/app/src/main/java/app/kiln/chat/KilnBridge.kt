@@ -192,6 +192,9 @@ class KilnBridge(private val webView: WebView) {
             "model",
             "http-referer",
             "x-title",
+            "x-rapidapi-key",
+            "x-rapidapi-host",
+            "xi-api-key",
         )
         private val KNOWN = setOf(
             "api.openai.com",
@@ -204,6 +207,10 @@ class KilnBridge(private val webView: WebView) {
             "openrouter.ai",
             "api.elevenlabs.io",
             "api.fish.audio",
+            "api.apify.com",
+            "platform.rapidapi.com",
+            "google-translate1.p.rapidapi.com",
+            "wordsapiv1.p.rapidapi.com",
         )
     }
 }

@@ -1,5 +1,12 @@
 import { previewPathPrefix } from "@/lib/preview-path-prefix";
-import { parseChatBody, streamChat, synthesize, transcribe } from "@/lib/kiln/upstream";
+import { checkAccount, type AccountId } from "@/lib/kiln/accounts";
+import { parseChatBody, streamChat, synthesize, transcribe, checkProviderKey } from "@/lib/kiln/upstream";
+import type { ProviderId } from "@/lib/kiln/catalog";
+
+type KilnWindow = Window & {
+  KilnNative?: { request?: unknown };
+  __kilnInstall?: () => void;
+};
 
 export function apiUrl(path: string): string {
   if (typeof window === "undefined") return path;
@@ -7,10 +14,16 @@ export function apiUrl(path: string): string {
   return prefix ? `${prefix}${path}` : path;
 }
 
+function kilnWindow(): KilnWindow | null {
+  if (typeof window === "undefined") return null;
+  return window as KilnWindow;
+}
+
 function onDevice(): boolean {
-  if (typeof window === "undefined") return false;
-  const native = (window as Window & { KilnNative?: { request?: unknown } }).KilnNative;
-  return typeof native?.request === "function";
+  const view = kilnWindow();
+  if (!view) return false;
+  view.__kilnInstall?.();
+  return typeof view.KilnNative?.request === "function";
 }
 
 export type StreamEvent = { d?: string; error?: string; done?: boolean };
@@ -80,6 +93,39 @@ export async function postChat(body: unknown, signal: AbortSignal, onDelta: (tex
     signal,
   );
   if (error) throw new Error(error);
+}
+
+const ACCOUNT_IDS = new Set<AccountId>(["rapidapi", "apify", "elevenlabs", "fish"]);
+
+export async function testKey(id: string, apiKey: string, customBase = ""): Promise<void> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 20_000);
+  try {
+    if (onDevice()) {
+      await Promise.race([
+        ACCOUNT_IDS.has(id as AccountId)
+          ? checkAccount(id as AccountId, apiKey)
+          : checkProviderKey(id as ProviderId, apiKey, customBase),
+        new Promise<never>((_, reject) => {
+          ctrl.signal.addEventListener("abort", () => reject(new Error("The check timed out. Try again.")), { once: true });
+        }),
+      ]);
+      return;
+    }
+    const res = await fetch(apiUrl("/api/probe"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, apiKey, customBase }),
+      signal: ctrl.signal,
+    });
+    const json = (await res.json().catch(() => null)) as { error?: string } | null;
+    if (!res.ok) throw new Error(json?.error || "That key did not work.");
+  } catch (error) {
+    if (ctrl.signal.aborted) throw new Error("The check timed out. Try again.");
+    throw error instanceof Error ? error : new Error("That key did not work.");
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 let currentAudio: HTMLAudioElement | null = null;

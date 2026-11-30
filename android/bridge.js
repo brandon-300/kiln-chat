@@ -4,7 +4,10 @@
       history.replaceState(null, "", "/");
     } catch (e) {}
   }
+  function kilnBoot() {
+  if (window.__kilnFetchPatched) return;
   if (!window.KilnNative || typeof window.KilnNative.request !== "function") return;
+  window.__kilnFetchPatched = true;
   var jobs = {};
   function b64ToBytes(b64) {
     var bin = atob(b64);
@@ -149,4 +152,8 @@
       }).catch(reject);
     });
   }
+  }
+  window.__kilnInstall = kilnBoot;
+  kilnBoot();
+  document.addEventListener("DOMContentLoaded", kilnBoot);
 })();

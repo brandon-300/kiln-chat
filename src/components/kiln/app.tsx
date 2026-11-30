@@ -33,7 +33,7 @@ import {
   providerById,
   type ProviderId,
 } from "@/lib/kiln/catalog";
-import { pickRecorderMime, postChat, speakText, stopSpeech, transcribeBlob } from "@/lib/kiln/client";
+import { pickRecorderMime, postChat, speakText, stopSpeech, testKey, transcribeBlob } from "@/lib/kiln/client";
 import { Markdown } from "@/lib/kiln/markdown";
 import {
   applyTheme,
@@ -72,6 +72,43 @@ function Sheet({
   side: "left" | "right";
   children: ReactNode;
 }) {
+  const [present, setPresent] = useState(false);
+  const [shown, setShown] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (open) {
+      setPresent(true);
+      if (reduce) setShown(true);
+      return;
+    }
+    setShown(false);
+    if (reduce) {
+      setPresent(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setPresent(false), 300);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  useEffect(() => {
+    if (!present || !open) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setShown(true);
+      return;
+    }
+    panelRef.current?.getBoundingClientRect();
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setShown(true));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [present, open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
@@ -81,15 +118,16 @@ function Sheet({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!present) return null;
   return (
-    <div className="fixed inset-0 z-40">
-      <button type="button" className="absolute inset-0 bg-ink/40" aria-label="Close" onClick={onClose} />
+    <div className={`sheet fixed inset-0 z-40${shown ? " sheet-open" : ""}`}>
+      <button type="button" className="sheet-backdrop absolute inset-0 bg-ink/40" aria-label="Close" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`absolute inset-y-0 flex w-full max-w-md flex-col bg-bg ${side === "left" ? "left-0" : "right-0"}`}
+        ref={panelRef}
+        className={`sheet-panel absolute inset-y-0 flex w-full max-w-md flex-col bg-bg ${side === "left" ? "sheet-left left-0" : "sheet-right right-0"}`}
       >
         <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line px-4">
           <h2 className="font-display text-xl font-semibold text-fg">{title}</h2>
@@ -97,7 +135,7 @@ function Sheet({
             <X className="size-5" />
           </button>
         </div>
-        <div className="thread-scroll min-h-0 flex-1">{children}</div>
+        <div className="sheet-body thread-scroll min-h-0 flex-1">{children}</div>
       </div>
     </div>
   );
@@ -142,6 +180,8 @@ export function KilnApp() {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [probe, setProbe] = useState<string | null>(null);
+  const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
+  const [keyNote, setKeyNote] = useState<Record<string, { ok: boolean; text: string }>>({});
 
   const threadRef = useRef<HTMLDivElement>(null);
   const pinRef = useRef(true);
@@ -437,49 +477,58 @@ export function KilnApp() {
     }
   }
 
+  function fieldValue(id: string) {
+    return draftKeys[id] ?? keys[id] ?? "";
+  }
+
+  function noteFor(id: string, ok: boolean, text: string) {
+    setKeyNote((current) => ({ ...current, [id]: { ok, text } }));
+  }
+
+  function keepKey(id: string, value: string) {
+    setKey(id, value);
+    setDraftKeys((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }
+
+  function dropKey(id: string) {
+    clearKey(id);
+    setDraftKeys((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    setKeyNote((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }
+
   async function testProvider(id: string) {
-    if (id === "elevenlabs" || id === "fish") {
-      setBanner("Play a reply to check this key.");
+    const raw = fieldValue(id).trim();
+    if (raw.length < 8) {
+      noteFor(id, false, "Paste a key first.");
       return;
     }
-    const key = keys[id] ?? "";
-    if (key.trim().length < 8) {
-      setBanner("Paste a key first.");
-      return;
-    }
-    const provider = id as ProviderId;
-    const model =
-      selection.provider === provider
-        ? selection.model
-        : (TEXT_MODELS.find((item) => item.provider === provider)?.model ?? "");
-    if (!model || (provider === "custom" && !customBase.trim())) {
-      setBanner(provider === "custom" ? "Add an endpoint and a model id first." : "Pick a model for that provider.");
+    if (id === "custom" && !customBase.trim()) {
+      noteFor(id, false, "Add an endpoint first.");
       return;
     }
     setProbe(id);
-    const ctrl = new AbortController();
-    let saw = "";
+    noteFor(id, false, "Checking…");
     try {
-      await postChat(
-        {
-          provider,
-          model,
-          apiKey: key,
-          temperature: 0,
-          customBase,
-          probe: true,
-          messages: [{ role: "user", content: "Reply with the single word OK." }],
-        },
-        ctrl.signal,
-        (delta) => {
-          saw += delta;
-          if (saw.trim()) ctrl.abort();
-        },
-      );
-      setBanner(saw.trim() ? `${providerById(provider).name} answered.` : "The key was accepted, but the reply was empty.");
+      await testKey(id, raw, customBase);
+      keepKey(id, raw);
+      noteFor(id, true, "Key works.");
     } catch (error) {
-      if (saw.trim()) setBanner(`${providerById(provider).name} answered.`);
-      else setBanner(error instanceof Error ? error.message : "That key did not work.");
+      noteFor(id, false, error instanceof Error ? error.message : "That key did not work.");
     } finally {
       setProbe(null);
     }
@@ -646,7 +695,7 @@ export function KilnApp() {
       </div>
 
       <Sheet open={chatsOpen} title="Chats" side="left" onClose={() => setChatsOpen(false)}>
-        <div className="flex flex-col gap-1 p-3">
+        <div className="sheet-section flex flex-col gap-1 p-3">
           <button
             type="button"
             className="mb-2 inline-flex h-11 items-center justify-center gap-2 rounded-full bg-accent text-accent-fg"
@@ -698,7 +747,7 @@ export function KilnApp() {
       </Sheet>
 
       <Sheet open={modelsOpen} title="Models" side="right" onClose={() => setModelsOpen(false)}>
-        <div className="flex flex-col gap-4 p-4">
+        <div className="sheet-section flex flex-col gap-4 p-4">
           <label className="flex h-11 items-center gap-2 rounded-full border border-line bg-surface px-3">
             <Search className="size-4 text-muted" />
             <span className="sr-only">Search models</span>
@@ -726,7 +775,7 @@ export function KilnApp() {
                       <button
                         key={model.model}
                         type="button"
-                        className={`rounded-2xl px-3 py-3 text-left ${selected ? "bg-ink text-paper" : "bg-surface"}`}
+                        className={`choice rounded-2xl px-3 py-3 text-left ${selected ? "bg-ink text-paper" : "bg-surface"}`}
                         onClick={() => {
                           setSelection({ provider: model.provider, model: model.model });
                           setModelsOpen(false);
@@ -786,14 +835,14 @@ export function KilnApp() {
         }}
       >
         <div className="flex flex-col gap-6 p-4 pb-16">
-          <section>
+          <section className="sheet-section">
             <h3 className="mb-2 text-sm font-semibold text-muted">Appearance</h3>
             <div className="grid grid-cols-3 gap-2">
               {(["light", "dark", "system"] as ThemeMode[]).map((mode) => (
                 <button
                   key={mode}
                   type="button"
-                  className={`h-11 rounded-full border text-sm capitalize ${theme === mode ? "border-ink bg-ink text-paper" : "border-line bg-surface"}`}
+                  className={`choice h-11 rounded-full border text-sm capitalize ${theme === mode ? "border-ink bg-ink text-paper" : "border-line bg-surface"}`}
                   onClick={() => setTheme(mode)}
                 >
                   {mode}
@@ -802,36 +851,61 @@ export function KilnApp() {
             </div>
           </section>
 
-          <section>
+          {(["rapidapi", "apify"] as const).map((id) => {
+            const field = KEY_FIELDS.find((item) => item.id === id);
+            if (!field) return null;
+            return (
+              <section key={id} className="sheet-section">
+                <h3 className="text-sm font-semibold text-muted">{id === "rapidapi" ? "RapidAPI.com" : "Apify.com"}</h3>
+                <div className="mt-3">
+                  <KeyCard
+                    field={field}
+                    value={fieldValue(field.id)}
+                    saved={(keys[field.id] ?? "").trim().length >= 8 && (draftKeys[field.id] === undefined || draftKeys[field.id].trim() === (keys[field.id] ?? ""))}
+                    removable={(keys[field.id] ?? "").length > 0 || (draftKeys[field.id] ?? "").length > 0}
+                    note={keyNote[field.id]}
+                    checking={probe === field.id}
+                    onChange={(value) => {
+                      setDraftKeys((current) => ({ ...current, [field.id]: value }));
+                      setKeyNote((current) => {
+                        if (!(field.id in current)) return current;
+                        const next = { ...current };
+                        delete next[field.id];
+                        return next;
+                      });
+                    }}
+                    onTest={() => void testProvider(field.id)}
+                    onRemove={() => dropKey(field.id)}
+                  />
+                </div>
+              </section>
+            );
+          })}
+
+          <section className="sheet-section">
             <h3 className="text-sm font-semibold text-muted">API keys</h3>
             <div className="mt-3 flex flex-col gap-3">
-              {KEY_FIELDS.map((field) => (
-                <label key={field.id} id={`key-${field.id}`} className="block rounded-2xl border border-line bg-surface p-3">
-                  <span className="flex items-baseline justify-between gap-2">
-                    <span className="text-base">{field.label}</span>
-                    {(keys[field.id] ?? "").length >= 8 ? <span className="text-sm text-muted">Saved</span> : null}
-                  </span>
-                  <input
-                    type="password"
-                    value={keys[field.id] ?? ""}
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                    placeholder={field.hint}
-                    onChange={(event) => setKey(field.id, event.target.value)}
-                    className="mt-2 h-11 w-full rounded-xl border border-line bg-bg px-3 text-base outline-none"
-                  />
-                  <span className="mt-2 flex gap-3">
-                    <button type="button" className="text-sm text-accent" onClick={() => void testProvider(field.id)}>
-                      {probe === field.id ? "Checking…" : "Test key"}
-                    </button>
-                    {(keys[field.id] ?? "").length > 0 ? (
-                      <button type="button" className="text-sm text-muted" onClick={() => clearKey(field.id)}>
-                        Remove
-                      </button>
-                    ) : null}
-                  </span>
-                </label>
+              {KEY_FIELDS.filter((field) => field.id !== "rapidapi" && field.id !== "apify").map((field) => (
+                <KeyCard
+                  key={field.id}
+                  field={field}
+                  value={fieldValue(field.id)}
+                  saved={(keys[field.id] ?? "").trim().length >= 8 && (draftKeys[field.id] === undefined || draftKeys[field.id].trim() === (keys[field.id] ?? ""))}
+                  removable={(keys[field.id] ?? "").length > 0 || (draftKeys[field.id] ?? "").length > 0}
+                  note={keyNote[field.id]}
+                  checking={probe === field.id}
+                  onChange={(value) => {
+                    setDraftKeys((current) => ({ ...current, [field.id]: value }));
+                    setKeyNote((current) => {
+                      if (!(field.id in current)) return current;
+                      const next = { ...current };
+                      delete next[field.id];
+                      return next;
+                    });
+                  }}
+                  onTest={() => void testProvider(field.id)}
+                  onRemove={() => dropKey(field.id)}
+                />
               ))}
               <label className="block text-sm">
                 Custom endpoint
@@ -849,7 +923,7 @@ export function KilnApp() {
 
           <VoiceFields voice={voice} setVoice={setVoice} />
 
-          <section>
+          <section className="sheet-section">
             <h3 className="text-sm font-semibold text-muted">Replies</h3>
             <label className="mt-2 block text-sm">
               Temperature {temperature.toFixed(1)}
@@ -874,7 +948,7 @@ export function KilnApp() {
             </label>
           </section>
 
-          <section className="border-t border-line pt-4">
+          <section className="sheet-section border-t border-line pt-4">
             <button type="button" className="text-sm text-accent" onClick={clearChats}>
               Delete all chats on this device
             </button>
@@ -887,7 +961,7 @@ export function KilnApp() {
 
 function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (patch: Partial<VoiceSettings>) => void }) {
   return (
-    <section>
+    <section className="sheet-section">
       <h3 className="text-sm font-semibold text-muted">Voice</h3>
       <div className="mt-3 grid grid-cols-2 gap-2">
         {(
@@ -902,13 +976,14 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
           <button
             key={id}
             type="button"
-            className={`h-11 rounded-full border text-sm ${voice.tts === id ? "border-ink bg-ink text-paper" : "border-line bg-surface"}`}
+            className={`choice h-11 rounded-full border text-sm ${voice.tts === id ? "border-ink bg-ink text-paper" : "border-line bg-surface"}`}
             onClick={() => setVoice({ tts: id, autoSpeak: id === "off" ? false : voice.autoSpeak })}
           >
             {label}
           </button>
         ))}
       </div>
+      <div key={voice.tts} className={voice.tts === "off" ? undefined : "rise"}>
       {voice.tts === "openai" ? (
         <div className="mt-3 flex flex-col gap-2">
           <Select label="Speech model" value={voice.openaiTtsModel} onChange={(openaiTtsModel) => setVoice({ openaiTtsModel })} options={OPENAI_TTS_MODELS.map((m) => ({ value: m.id, label: m.label }))} />
@@ -952,6 +1027,7 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
           </label>
         </div>
       ) : null}
+      </div>
       <label className="mt-3 flex items-center justify-between gap-3 text-base">
         Read replies aloud
         <input
@@ -972,7 +1048,7 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
           <button
             key={id}
             type="button"
-            className={`h-11 rounded-full border text-sm ${voice.stt === id ? "border-ink bg-ink text-paper" : "border-line bg-surface"}`}
+            className={`choice h-11 rounded-full border text-sm ${voice.stt === id ? "border-ink bg-ink text-paper" : "border-line bg-surface"}`}
             onClick={() => setVoice({ stt: id })}
           >
             {label}
@@ -987,6 +1063,80 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
         )}
       </div>
     </section>
+  );
+}
+
+function KeyCard({
+  field,
+  value,
+  saved,
+  removable,
+  note,
+  checking,
+  onChange,
+  onTest,
+  onRemove,
+}: {
+  field: { id: string; label: string; hint: string };
+  value: string;
+  saved: boolean;
+  removable: boolean;
+  note?: { ok: boolean; text: string };
+  checking: boolean;
+  onChange: (value: string) => void;
+  onTest: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div id={`key-${field.id}`} className="rounded-2xl border border-line bg-surface p-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-base">{field.label}</span>
+        {saved ? <span className="text-sm text-muted">Saved</span> : null}
+      </div>
+      <input
+        id={`key-input-${field.id}`}
+        type="password"
+        value={value}
+        autoComplete="off"
+        autoCapitalize="off"
+        spellCheck={false}
+        placeholder={field.hint}
+        onChange={(event) => onChange(event.target.value)}
+        className="mt-2 h-11 w-full rounded-xl border border-line bg-bg px-3 text-base outline-none"
+      />
+      <div className="mt-2 flex gap-3">
+        <button
+          type="button"
+          className="text-sm text-accent disabled:opacity-50"
+          disabled={checking}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onTest();
+          }}
+        >
+          {checking ? "Checking…" : "Test key"}
+        </button>
+        {removable ? (
+          <button
+            type="button"
+            className="text-sm text-muted"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onRemove();
+            }}
+          >
+            Remove
+          </button>
+        ) : null}
+      </div>
+      {note ? (
+        <p className={`mt-2 text-sm ${note.ok ? "text-muted" : "text-accent"}`} role="status">
+          {note.text}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
