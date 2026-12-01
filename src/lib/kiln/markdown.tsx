@@ -87,7 +87,7 @@ export function Markdown({ text }: { text: string }) {
           return (
             <pre
               key={index}
-              className="overflow-x-auto rounded-xl bg-surface-2 px-3 py-2 font-mono text-sm leading-relaxed text-fg"
+              className="overflow-x-auto rounded-xl bg-surface-2 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-fg"
             >
               {block.text}
             </pre>

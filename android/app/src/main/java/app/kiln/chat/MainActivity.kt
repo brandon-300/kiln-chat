@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
         webView = WebView(this)
         setContentView(webView)
         bridge = KilnBridge(webView)
-        webView.setBackgroundColor(0xFF141210.toInt())
+        webView.setBackgroundColor(0xFF0F0E0C.toInt())
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
@@ -107,9 +107,9 @@ class MainActivity : ComponentActivity() {
         })
         if (savedInstanceState == null) {
             val prefs = getPreferences(MODE_PRIVATE)
-            if (prefs.getInt("shell", 0) != 4) {
+            if (prefs.getInt("shell", 0) != 5) {
                 webView.clearCache(true)
-                prefs.edit().putInt("shell", 4).apply()
+                prefs.edit().putInt("shell", 5).apply()
             }
             webView.loadUrl("https://appassets.androidplatform.net/")
         } else {

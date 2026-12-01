@@ -50,6 +50,16 @@ const PROMPTS = [
   "Give me a calm plan for the next hour",
 ];
 
+function Mark() {
+  return (
+    <svg width="36" height="36" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="9" fill="currentColor" className="text-fg" />
+      <path fill="var(--color-bg)" d="M7 27V15.2a9 9 0 0 1 18 0V27h-4.2V16a4.8 4.8 0 0 0-9.6 0V27H7z" />
+      <circle cx="16" cy="21.4" r="2.15" fill="var(--color-accent)" />
+    </svg>
+  );
+}
+
 function when(ts: number) {
   const date = new Date(ts);
   const now = new Date();
@@ -127,11 +137,11 @@ function Sheet({
         aria-modal="true"
         aria-label={title}
         ref={panelRef}
-        className={`sheet-panel absolute inset-y-0 flex w-full max-w-md flex-col bg-bg ${side === "left" ? "sheet-left left-0" : "sheet-right right-0"}`}
+        className={`sheet-panel absolute inset-y-0 flex w-full max-w-md flex-col ${side === "left" ? "sheet-left left-0" : "sheet-right right-0"}`}
       >
         <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line px-4">
-          <h2 className="font-display text-xl font-semibold text-fg">{title}</h2>
-          <button type="button" className="grid size-11 place-items-center rounded-full text-fg" onClick={onClose} aria-label="Close">
+          <h2 className="text-lg font-semibold tracking-tight text-fg">{title}</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             <X className="size-5" />
           </button>
         </div>
@@ -550,47 +560,48 @@ export function KilnApp() {
 
   return (
     <main className="app-screen mx-auto flex w-full max-w-3xl flex-col bg-bg text-fg">
-      <header className="flex h-14 shrink-0 items-center gap-1 border-b border-line px-2">
-        <button type="button" className="grid size-11 place-items-center rounded-full" aria-label="Chats" onClick={() => setChatsOpen(true)}>
+      <header className="topbar">
+        <button type="button" className="icon-btn" aria-label="Chats" onClick={() => setChatsOpen(true)}>
           <Menu className="size-5" />
         </button>
-        <div className="min-w-0 flex-1">
-          <h1 className="font-display text-xl font-semibold leading-none">Kiln</h1>
-          <p className="truncate text-sm text-muted">{active?.title && active.title !== "New chat" ? active.title : "Your keys. Your models."}</p>
+        <div className="min-w-0 flex-1 px-1">
+          <h1 className="text-base font-semibold leading-none tracking-tight">Kiln</h1>
+          <p className="mt-1 truncate text-xs text-muted">{active?.title && active.title !== "New chat" ? active.title : "Your keys. Your models."}</p>
         </div>
         <button
           type="button"
-          className="grid size-11 place-items-center rounded-full"
+          className="icon-btn"
           aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
           onClick={() => setTheme(dark ? "light" : "dark")}
         >
           {dark ? <Sun className="size-5" /> : <Moon className="size-5" />}
         </button>
-        <button type="button" className="grid size-11 place-items-center rounded-full" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
+        <button type="button" className="icon-btn" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
           <Settings className="size-5" />
         </button>
       </header>
 
       <div
         ref={threadRef}
-        className="thread-scroll min-h-0 flex-1 px-4 py-4"
+        className="thread-scroll min-h-0 flex-1 px-4 py-5"
         onScroll={(event) => {
           const el = event.currentTarget;
           pinRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
       >
         {!active || active.messages.length === 0 ? (
-          <div className="flex min-h-full flex-col justify-end gap-6 pb-4">
-            <div className="max-w-sm">
-              <img src="/favicon.svg" alt="" width={48} height={48} className="mb-4 size-12 rounded-xl" />
-              <p className="font-display text-3xl font-semibold leading-tight">Bring a key. Pick a model. Start a fire.</p>
+          <div className="flex min-h-full flex-col justify-center gap-8">
+            <div>
+              <Mark />
+              <h2 className="mt-4 font-display text-4xl font-semibold leading-none tracking-tight">Kiln</h2>
+              <p className="mt-2 text-sm text-muted">Your keys. Your models.</p>
             </div>
             <div className="flex flex-col gap-2">
               {PROMPTS.map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
-                  className="rounded-2xl border border-line bg-surface px-4 py-3 text-left text-base leading-snug"
+                  className="prompt"
                   onClick={() => {
                     setDraft(prompt);
                     boxRef.current?.focus();
@@ -602,7 +613,7 @@ export function KilnApp() {
             </div>
           </div>
         ) : (
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-5">
             {active.messages.map((message, index) => (
               <MessageRow
                 key={message.id}
@@ -626,79 +637,77 @@ export function KilnApp() {
         )}
       </div>
 
-      <div className="safe-bottom shrink-0 border-t border-line bg-bg px-3 pt-2">
+      <div className="dock">
         {banner ? (
           <p className="mb-2 rounded-xl bg-surface-2 px-3 py-2 text-sm leading-snug text-fg" role="status">
             {banner}
           </p>
         ) : null}
-        <div className="mb-2 flex items-center gap-2">
-          <button
-            type="button"
-            className="inline-flex h-11 max-w-full items-center gap-2 rounded-full border border-line bg-surface px-3 text-sm"
-            onClick={() => setModelsOpen(true)}
-          >
-            <span className="truncate">{currentLabel}</span>
-            <span className="shrink-0 text-muted">{providerById(selection.provider).name}</span>
-          </button>
-          {busy ? (
-            <button type="button" className="ml-auto inline-flex h-11 items-center gap-2 rounded-full bg-ink px-3 text-sm text-paper" onClick={stop}>
-              <Square className="size-4" />
-              Stop
+        <div className="composer">
+          <div className="mb-1 flex items-center gap-2 px-1">
+            <button type="button" className="model-chip min-w-0" onClick={() => setModelsOpen(true)}>
+              <span className="truncate">{currentLabel}</span>
+              <span className="shrink-0 text-muted">{providerById(selection.provider).name}</span>
             </button>
-          ) : null}
+            {busy ? (
+              <button type="button" className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-full bg-fg px-3 text-xs font-medium text-bg" onClick={stop}>
+                <Square className="size-3.5" />
+                Stop
+              </button>
+            ) : null}
+          </div>
+          <form
+            className="flex items-end gap-1"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void send(draft);
+            }}
+          >
+            <button
+              type="button"
+              className={`icon-btn shrink-0 ${recording ? "text-accent" : ""}`}
+              aria-label={recording ? "Stop recording" : "Record a message"}
+              aria-pressed={recording}
+              onClick={() => void toggleMic()}
+            >
+              {recording ? <span className="caret size-2.5 rounded-full bg-accent" /> : <Mic className="size-5" />}
+            </button>
+            <label className="min-w-0 flex-1 py-2">
+              <span className="sr-only">Message</span>
+              <textarea
+                ref={boxRef}
+                rows={1}
+                value={draft}
+                maxLength={8000}
+                placeholder={recording ? "Listening…" : "Message"}
+                className="max-h-40 w-full resize-none bg-transparent text-base leading-normal text-fg outline-none placeholder:text-muted"
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    if (window.matchMedia("(pointer: coarse)").matches) return;
+                    event.preventDefault();
+                    void send(draft);
+                  }
+                }}
+              />
+            </label>
+            <button
+              type="submit"
+              className="mb-1 grid size-10 shrink-0 place-items-center rounded-full bg-accent text-accent-fg disabled:opacity-35"
+              aria-label="Send"
+              disabled={busy || !draft.trim()}
+            >
+              <Send className="size-4" />
+            </button>
+          </form>
         </div>
-        <form
-          className="flex items-end gap-2 rounded-3xl border border-line bg-surface px-2 py-1"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void send(draft);
-          }}
-        >
-          <button
-            type="button"
-            className={`grid size-11 shrink-0 place-items-center rounded-full ${recording ? "text-accent" : "text-fg"}`}
-            aria-label={recording ? "Stop recording" : "Record a message"}
-            aria-pressed={recording}
-            onClick={() => void toggleMic()}
-          >
-            {recording ? <span className="caret size-3 rounded-full bg-accent" /> : <Mic className="size-5" />}
-          </button>
-          <label className="min-w-0 flex-1 py-2">
-            <span className="sr-only">Message</span>
-            <textarea
-              ref={boxRef}
-              rows={1}
-              value={draft}
-              maxLength={8000}
-              placeholder={recording ? "Listening…" : "Message"}
-              className="max-h-40 w-full resize-none bg-transparent text-base leading-normal text-fg outline-none placeholder:text-muted"
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  if (window.matchMedia("(pointer: coarse)").matches) return;
-                  event.preventDefault();
-                  void send(draft);
-                }
-              }}
-            />
-          </label>
-          <button
-            type="submit"
-            className="mb-1 grid size-11 shrink-0 place-items-center rounded-full bg-accent text-accent-fg disabled:opacity-40"
-            aria-label="Send"
-            disabled={busy || !draft.trim()}
-          >
-            <Send className="size-5" />
-          </button>
-        </form>
       </div>
 
       <Sheet open={chatsOpen} title="Chats" side="left" onClose={() => setChatsOpen(false)}>
         <div className="sheet-section flex flex-col gap-1 p-3">
           <button
             type="button"
-            className="mb-2 inline-flex h-11 items-center justify-center gap-2 rounded-full bg-accent text-accent-fg"
+            className="mb-2 inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-fg text-sm font-medium text-bg"
             onClick={() => {
               stop();
               const id = startChat();
@@ -712,7 +721,7 @@ export function KilnApp() {
           </button>
           {chats.length === 0 ? <p className="px-2 py-6 text-sm text-muted">No chats yet.</p> : null}
           {chats.map((chat) => (
-            <div key={chat.id} className={`flex items-center gap-1 rounded-2xl ${chat.id === activeId ? "bg-surface-2" : ""}`}>
+            <div key={chat.id} className={`chat-row ${chat.id === activeId ? "chat-row-on" : ""}`}>
               <button
                 type="button"
                 className="min-w-0 flex-1 px-3 py-3 text-left"
@@ -748,7 +757,7 @@ export function KilnApp() {
 
       <Sheet open={modelsOpen} title="Models" side="right" onClose={() => setModelsOpen(false)}>
         <div className="sheet-section flex flex-col gap-4 p-4">
-          <label className="flex h-11 items-center gap-2 rounded-full border border-line bg-surface px-3">
+          <label className="mb-1 flex h-11 items-center gap-2 rounded-xl border border-line bg-bg px-3">
             <Search className="size-4 text-muted" />
             <span className="sr-only">Search models</span>
             <input
@@ -765,7 +774,7 @@ export function KilnApp() {
             return (
               <section key={provider.id}>
                 <div className="mb-2 flex items-baseline justify-between gap-3">
-                  <h3 className="text-sm font-semibold tracking-wide text-muted">{provider.name}</h3>
+                  <h3 className="kicker">{provider.name}</h3>
                   <span className="text-sm text-muted">{hasKey ? "Key saved" : "No key"}</span>
                 </div>
                 <div className="flex flex-col gap-1">
@@ -775,7 +784,7 @@ export function KilnApp() {
                       <button
                         key={model.model}
                         type="button"
-                        className={`choice rounded-2xl px-3 py-3 text-left ${selected ? "bg-ink text-paper" : "bg-surface"}`}
+                        className={`model-row ${selected ? "model-row-on" : ""}`}
                         onClick={() => {
                           setSelection({ provider: model.provider, model: model.model });
                           setModelsOpen(false);
@@ -790,14 +799,14 @@ export function KilnApp() {
               </section>
             );
           })}
-          <section className="rounded-2xl border border-line p-3">
-            <h3 className="text-sm font-semibold text-muted">Model id</h3>
+          <section className="card">
+            <h3 className="kicker">Model id</h3>
             <input
               value={selection.model}
               spellCheck={false}
               autoCapitalize="off"
               onChange={(event) => setSelection({ ...selection, model: event.target.value.trim() })}
-              className="mt-3 h-11 w-full rounded-xl border border-line bg-surface px-3 font-mono text-sm outline-none"
+              className="field mt-3 font-mono text-sm"
             />
             <button
               type="button"
@@ -817,7 +826,7 @@ export function KilnApp() {
                   autoCapitalize="off"
                   placeholder="https://api.example.com/v1"
                   onChange={(event) => setCustomBase(event.target.value)}
-                  className="mt-1 h-11 w-full rounded-xl border border-line bg-surface px-3 text-base outline-none"
+                  className="field mt-1"
                 />
               </label>
             ) : null}
@@ -836,13 +845,13 @@ export function KilnApp() {
       >
         <div className="flex flex-col gap-6 p-4 pb-16">
           <section className="sheet-section">
-            <h3 className="mb-2 text-sm font-semibold text-muted">Appearance</h3>
-            <div className="grid grid-cols-3 gap-2">
+            <h3 className="kicker">Appearance</h3>
+            <div className="seg seg-3">
               {(["light", "dark", "system"] as ThemeMode[]).map((mode) => (
                 <button
                   key={mode}
                   type="button"
-                  className={`choice h-11 rounded-full border text-sm capitalize ${theme === mode ? "border-ink bg-ink text-paper" : "border-line bg-surface"}`}
+                  className={`capitalize ${theme === mode ? "seg-on" : ""}`}
                   onClick={() => setTheme(mode)}
                 >
                   {mode}
@@ -856,7 +865,7 @@ export function KilnApp() {
             if (!field) return null;
             return (
               <section key={id} className="sheet-section">
-                <h3 className="text-sm font-semibold text-muted">{id === "rapidapi" ? "RapidAPI.com" : "Apify.com"}</h3>
+                <h3 className="kicker">{id === "rapidapi" ? "RapidAPI.com" : "Apify.com"}</h3>
                 <div className="mt-3">
                   <KeyCard
                     field={field}
@@ -883,7 +892,7 @@ export function KilnApp() {
           })}
 
           <section className="sheet-section">
-            <h3 className="text-sm font-semibold text-muted">API keys</h3>
+            <h3 className="kicker">API keys</h3>
             <div className="mt-3 flex flex-col gap-3">
               {KEY_FIELDS.filter((field) => field.id !== "rapidapi" && field.id !== "apify").map((field) => (
                 <KeyCard
@@ -915,7 +924,7 @@ export function KilnApp() {
                   autoCapitalize="off"
                   placeholder="https://api.example.com/v1"
                   onChange={(event) => setCustomBase(event.target.value)}
-                  className="mt-1 h-11 w-full rounded-xl border border-line bg-surface px-3 text-base outline-none"
+                  className="field mt-1"
                 />
               </label>
             </div>
@@ -924,7 +933,7 @@ export function KilnApp() {
           <VoiceFields voice={voice} setVoice={setVoice} />
 
           <section className="sheet-section">
-            <h3 className="text-sm font-semibold text-muted">Replies</h3>
+            <h3 className="kicker">Replies</h3>
             <label className="mt-2 block text-sm">
               Temperature {temperature.toFixed(1)}
               <input
@@ -943,7 +952,7 @@ export function KilnApp() {
                 value={systemPrompt}
                 rows={4}
                 onChange={(event) => setSystemPrompt(event.target.value)}
-                className="mt-1 w-full rounded-xl border border-line bg-surface px-3 py-2 text-base leading-relaxed outline-none"
+                className="mt-1 w-full rounded-xl border border-line bg-bg px-3 py-2 text-base leading-relaxed outline-none"
               />
             </label>
           </section>
@@ -962,8 +971,8 @@ export function KilnApp() {
 function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (patch: Partial<VoiceSettings>) => void }) {
   return (
     <section className="sheet-section">
-      <h3 className="text-sm font-semibold text-muted">Voice</h3>
-      <div className="mt-3 grid grid-cols-2 gap-2">
+      <h3 className="kicker">Voice</h3>
+      <div className="seg seg-2">
         {(
           [
             ["off", "Off"],
@@ -976,7 +985,7 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
           <button
             key={id}
             type="button"
-            className={`choice h-11 rounded-full border text-sm ${voice.tts === id ? "border-ink bg-ink text-paper" : "border-line bg-surface"}`}
+            className={voice.tts === id ? "seg-on" : ""}
             onClick={() => setVoice({ tts: id, autoSpeak: id === "off" ? false : voice.autoSpeak })}
           >
             {label}
@@ -1001,7 +1010,7 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
               spellCheck={false}
               autoCapitalize="off"
               onChange={(event) => setVoice({ elevenVoice: event.target.value.trim() })}
-              className="mt-1 h-11 w-full rounded-xl border border-line bg-surface px-3 font-mono text-sm outline-none"
+              className="field mt-1 font-mono text-sm"
             />
           </label>
         </div>
@@ -1022,7 +1031,7 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
               spellCheck={false}
               autoCapitalize="off"
               onChange={(event) => setVoice({ fishVoice: event.target.value.trim() })}
-              className="mt-1 h-11 w-full rounded-xl border border-line bg-surface px-3 font-mono text-sm outline-none"
+              className="field mt-1 font-mono text-sm"
             />
           </label>
         </div>
@@ -1038,7 +1047,7 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
           className="size-5"
         />
       </label>
-      <div className="mt-4 grid grid-cols-2 gap-2">
+      <div className="mt-4 seg seg-2">
         {(
           [
             ["groq", "Groq Whisper"],
@@ -1048,7 +1057,7 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
           <button
             key={id}
             type="button"
-            className={`choice h-11 rounded-full border text-sm ${voice.stt === id ? "border-ink bg-ink text-paper" : "border-line bg-surface"}`}
+            className={voice.stt === id ? "seg-on" : ""}
             onClick={() => setVoice({ stt: id })}
           >
             {label}
@@ -1088,10 +1097,10 @@ function KeyCard({
   onRemove: () => void;
 }) {
   return (
-    <div id={`key-${field.id}`} className="rounded-2xl border border-line bg-surface p-3">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-base">{field.label}</span>
-        {saved ? <span className="text-sm text-muted">Saved</span> : null}
+    <div id={`key-${field.id}`} className="card">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium">{field.label}</span>
+        {saved ? <span className="pill">Saved</span> : null}
       </div>
       <input
         id={`key-input-${field.id}`}
@@ -1102,12 +1111,12 @@ function KeyCard({
         spellCheck={false}
         placeholder={field.hint}
         onChange={(event) => onChange(event.target.value)}
-        className="mt-2 h-11 w-full rounded-xl border border-line bg-bg px-3 text-base outline-none"
+        className="field mt-2"
       />
-      <div className="mt-2 flex gap-3">
+      <div className="mt-2 flex items-center gap-4">
         <button
           type="button"
-          className="text-sm text-accent disabled:opacity-50"
+          className="text-sm font-medium text-accent disabled:opacity-50"
           disabled={checking}
           onClick={(event) => {
             event.preventDefault();
@@ -1152,12 +1161,12 @@ function Select({
   options: { value: string; label: string }[];
 }) {
   return (
-    <label className="block text-sm">
+    <label className="block text-sm text-muted">
       {label}
       <select
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="mt-1 h-11 w-full rounded-xl border border-line bg-surface px-3 text-base outline-none"
+        className="select mt-1"
       >
         {options.map((option) => (
           <option key={option.value} value={option.value}>
@@ -1189,33 +1198,32 @@ function MessageRow({
   const mine = message.role === "user";
   return (
     <article className={`msg flex ${mine ? "justify-end" : "justify-start"}`}>
-      <div className={`max-w-md ${mine ? "rounded-3xl rounded-br-md bg-ink px-4 py-3 text-paper" : "w-full"}`}>
+      <div className={mine ? "user-bubble" : "w-full max-w-none"}>
         {mine ? (
-          <p className="whitespace-pre-wrap text-base leading-relaxed">{message.content}</p>
+          <p className="whitespace-pre-wrap text-[15px] leading-relaxed">{message.content}</p>
         ) : message.pending ? (
-          <p className="whitespace-pre-wrap text-base leading-relaxed">
+          <p className="whitespace-pre-wrap text-[15px] leading-relaxed">
             {message.content}
             <span className="caret ml-0.5 inline-block h-4 w-0.5 translate-y-0.5 bg-accent align-middle" />
           </p>
         ) : (
-          <div className={`text-base leading-relaxed ${message.error ? "text-accent" : ""}`}>
+          <div className={`text-[15px] leading-relaxed ${message.error ? "text-accent" : ""}`}>
             <Markdown text={message.content} />
           </div>
         )}
         {!mine && !message.pending && message.content ? (
-          <div className="mt-2 flex items-center gap-1">
-            <button type="button" className="grid size-11 place-items-center rounded-full text-muted" aria-label="Copy" onClick={onCopy}>
+          <div className="msg-tools -ml-2 mt-1 flex items-center">
+            <button type="button" aria-label="Copy" onClick={onCopy}>
               {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
             </button>
-            <button type="button" className="grid size-11 place-items-center rounded-full text-muted" aria-label={speaking ? "Stop voice" : "Play AI voice"} onClick={onSpeak}>
+            <button type="button" aria-pressed={speaking} aria-label={speaking ? "Stop voice" : "Play AI voice"} onClick={onSpeak}>
               {speaking ? <Square className="size-4" /> : <Volume2 className="size-4" />}
             </button>
             {isLast ? (
-              <button type="button" className="grid size-11 place-items-center rounded-full text-muted" aria-label="Regenerate" onClick={onRetry}>
+              <button type="button" aria-label="Regenerate" onClick={onRetry}>
                 <RotateCcw className="size-4" />
               </button>
             ) : null}
-            {speaking ? <span className="text-sm text-muted">AI voice</span> : null}
           </div>
         ) : null}
       </div>
