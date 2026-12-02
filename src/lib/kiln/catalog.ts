@@ -43,11 +43,13 @@ export const TEXT_MODELS: TextModel[] = [
   { provider: "groq", model: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B" },
   { provider: "deepseek", model: "deepseek-flash", label: "DeepSeek Flash" },
   { provider: "deepseek", model: "deepseek-v4-pro", label: "DeepSeek V4 Pro" },
+  { provider: "google", model: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+  { provider: "google", model: "gemini-3.6-flash", label: "Gemini 3.6 Flash" },
+  { provider: "google", model: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite" },
   { provider: "google", model: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
   { provider: "google", model: "gemini-4-neon", label: "Gemini 4 Neon" },
   { provider: "google", model: "gemini-4-carbon", label: "Gemini 4 Carbon" },
-  { provider: "google", model: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
-  { provider: "google", model: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+  { provider: "google", model: "gemini-4-argon", label: "Gemini 4 Argon" },
   { provider: "openai", model: "gpt-6-luna", label: "GPT-6 Luna" },
   { provider: "openai", model: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
   { provider: "openai", model: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
@@ -60,15 +62,16 @@ export const TEXT_MODELS: TextModel[] = [
   { provider: "xai", model: "grok-4.6", label: "Grok 4.6" },
   { provider: "xai", model: "grok-4.7", label: "Grok 4.7" },
   { provider: "xai", model: "grok-4.20", label: "Grok 4.20" },
-  { provider: "mistral", model: "mistral-small-2506", label: "Mistral Small" },
-  { provider: "mistral", model: "magistral-small-2509", label: "Magistral Small" },
-  { provider: "mistral", model: "codestral-2501", label: "Codestral" },
-  { provider: "mistral", model: "mistral-large-2411", label: "Mistral Large" },
+  { provider: "mistral", model: "mistral-small-2603", label: "Mistral Small 4" },
+  { provider: "mistral", model: "mistral-large-4-0", label: "Mistral Large 4" },
+  { provider: "mistral", model: "codestral-2508", label: "Codestral" },
   { provider: "openrouter", model: "openai/gpt-6-luna", label: "GPT-6 Luna" },
   { provider: "openrouter", model: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol" },
   { provider: "openrouter", model: "anthropic/claude-haiku-5.5", label: "Claude Haiku 5.5" },
   { provider: "openrouter", model: "anthropic/claude-sonnet-5.5", label: "Claude Sonnet 5.5" },
   { provider: "openrouter", model: "anthropic/claude-opus-5.5", label: "Claude Opus 5.5" },
+  { provider: "openrouter", model: "google/gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+  { provider: "openrouter", model: "google/gemini-4-argon", label: "Gemini 4 Argon" },
   { provider: "openrouter", model: "google/gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
   { provider: "openrouter", model: "google/gemini-4-neon", label: "Gemini 4 Neon" },
   { provider: "openrouter", model: "google/gemini-4-carbon", label: "Gemini 4 Carbon" },
@@ -104,16 +107,14 @@ export const ELEVEN_VOICES = [
 ];
 
 export const GEMINI_TTS_MODELS = [
-  { id: "gemini-2.5-flash-preview-tts", label: "Gemini 2.5 Flash TTS" },
   { id: "gemini-3.8-flash-tts", label: "Gemini 3.8 Flash TTS" },
+  { id: "gemini-3.8-flash-lite-tts", label: "Gemini 3.8 Flash-Lite TTS" },
 ];
 
 export const FISH_TTS_MODELS = [
-  { id: "s2.1-pro-free", label: "S2.1 Pro Free" },
-  { id: "s2.1-pro", label: "S2.1 Pro" },
-  { id: "s2-pro", label: "S2 Pro" },
   { id: "s3-pro", label: "S3 Pro" },
   { id: "drama-3", label: "Drama 3" },
+  { id: "s2.1-pro", label: "S2.1 Pro" },
 ];
 
 export const GEMINI_VOICES = ["Kore", "Puck", "Charon", "Zephyr", "Aoede", "Fenrir", "Leda", "Orus"];
@@ -138,6 +139,27 @@ export function modelLabel(provider: ProviderId, model: string): string {
   return TEXT_MODELS.find((m) => m.provider === provider && m.model === model)?.label ?? model;
 }
 
+const REPLACED: Record<string, string> = {
+  "gemini-2.5-flash": "gemini-3.8-flash",
+  "gemini-2.5-pro": "gemini-3.8-flash",
+  "models/gemini-2.5-flash": "gemini-3.8-flash",
+  "models/gemini-2.5-pro": "gemini-3.8-flash",
+  "google/gemini-2.5-flash": "google/gemini-3.8-flash",
+  "google/gemini-2.5-pro": "google/gemini-3.8-flash",
+  "mistral-small-2506": "mistral-small-2603",
+  "magistral-small-2509": "mistral-small-2603",
+  "codestral-2501": "codestral-2508",
+  "mistral-large-2411": "mistral-large-4-0",
+  "gemini-2.5-flash-preview-tts": "gemini-3.8-flash-tts",
+  "s2.1-pro-free": "s3-pro",
+  "s2-pro": "s3-pro",
+};
+
+export function liveModel(model: string): string {
+  const trimmed = model.trim();
+  return REPLACED[trimmed] ?? trimmed;
+}
+
 export const DEFAULT_SELECTION = { provider: "groq" as const, model: "openai/gpt-oss-20b" };
 
 export const KEY_FIELDS: { id: string; label: string; hint: string }[] = [
@@ -152,4 +174,6 @@ export const KEY_FIELDS: { id: string; label: string; hint: string }[] = [
   { id: "elevenlabs", label: "ElevenLabs", hint: "xi-…" },
   { id: "fish", label: "Fish Audio", hint: "API key" },
   { id: "custom", label: "Custom endpoint", hint: "Bearer token" },
+  { id: "rapidapi", label: "RapidAPI", hint: "X-RapidAPI-Key" },
+  { id: "apify", label: "Apify", hint: "apify_api_…" },
 ];

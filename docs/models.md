@@ -20,7 +20,9 @@ Groq: `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`
 
 DeepSeek: `deepseek-flash`, `deepseek-v4-pro`
 
-Google: `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-2.5-flash`, `gemini-2.5-pro`
+Google: `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`
+
+Google retired `gemini-2.5-flash` and `gemini-2.5-pro` for new keys. Kiln sends `gemini-3.8-flash` instead. Gemini 4 Carbon is a current model, and a free key can still be refused because that model's free quota is zero.
 
 OpenAI: `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`
 
@@ -28,9 +30,9 @@ Anthropic: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-f
 
 xAI: `grok-4.5`, `grok-4.6`, `grok-4.7`, `grok-4.20`
 
-Mistral: `mistral-small-2506`, `magistral-small-2509`, `codestral-2501`, `mistral-large-2411`
+Mistral: `mistral-small-2603`, `mistral-large-4-0`, `codestral-2508`
 
-OpenRouter examples: `openai/gpt-6-luna`, `openai/gpt-6.2-sol`, `anthropic/claude-haiku-5.5`, `anthropic/claude-sonnet-5.5`, `anthropic/claude-opus-5.5`, `google/gemini-4-hydrogen`, `google/gemini-4-neon`, `google/gemini-4-carbon`, `x-ai/grok-4.7`, `deepseek/deepseek-v4.1-flash`, `qwen/qwen3.8-flash`, `qwen/qwen4-max`, `mistralai/mistral-large-4-0`, `moonshotai/kimi-k3`
+OpenRouter examples: `openai/gpt-6-luna`, `openai/gpt-6.2-sol`, `anthropic/claude-haiku-5.5`, `anthropic/claude-sonnet-5.5`, `anthropic/claude-opus-5.5`, `google/gemini-3.8-flash`, `google/gemini-4-argon`, `google/gemini-4-hydrogen`, `google/gemini-4-neon`, `google/gemini-4-carbon`, `x-ai/grok-4.7`, `deepseek/deepseek-v4.1-flash`, `qwen/qwen3.8-flash`, `qwen/qwen4-max`, `mistralai/mistral-large-4-0`, `moonshotai/kimi-k3`
 
 OpenRouter ids use a slash and sometimes a dot. Direct Anthropic ids use hyphens (`claude-opus-5-5`), not the OpenRouter spelling.
 

@@ -1023,7 +1023,7 @@ function VoiceFields({ voice, setVoice }: { voice: VoiceSettings; setVoice: (pat
       ) : null}
       {voice.tts === "fish" ? (
         <div className="mt-3 flex flex-col gap-2">
-          <Select label="Speech model" value={voice.fishModel || "s2.1-pro-free"} onChange={(fishModel) => setVoice({ fishModel })} options={FISH_TTS_MODELS.map((m) => ({ value: m.id, label: m.label }))} />
+          <Select label="Speech model" value={voice.fishModel || "s3-pro"} onChange={(fishModel) => setVoice({ fishModel })} options={FISH_TTS_MODELS.map((m) => ({ value: m.id, label: m.label }))} />
           <label className="text-sm">
             Voice id
             <input

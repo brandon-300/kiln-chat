@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { DEFAULT_SELECTION, type ProviderId } from "@/lib/kiln/catalog";
+import { DEFAULT_SELECTION, liveModel, type ProviderId } from "@/lib/kiln/catalog";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -81,9 +81,9 @@ export const DEFAULT_VOICE: VoiceSettings = {
   openaiVoice: "coral",
   elevenModel: "eleven_flash_v2_5",
   elevenVoice: "21m00Tcm4TlvDq8ikWAM",
-  geminiTtsModel: "gemini-2.5-flash-preview-tts",
+  geminiTtsModel: "gemini-3.8-flash-tts",
   geminiVoice: "Kore",
-  fishModel: "s2.1-pro-free",
+  fishModel: "s3-pro",
   fishVoice: "",
   autoSpeak: false,
   stt: "groq",
@@ -219,7 +219,14 @@ export const useKiln = create<KilnState>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {
-          useKiln.setState({ hydrated: true, voice: { ...DEFAULT_VOICE, ...state.voice } });
+          const voice = { ...DEFAULT_VOICE, ...state.voice };
+          voice.geminiTtsModel = liveModel(voice.geminiTtsModel);
+          voice.fishModel = liveModel(voice.fishModel);
+          useKiln.setState({
+            hydrated: true,
+            voice,
+            selection: { ...state.selection, model: liveModel(state.selection.model) },
+          });
           applyTheme(state.theme);
         } else {
           useKiln.setState({ hydrated: true });

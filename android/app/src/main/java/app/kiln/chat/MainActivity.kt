@@ -107,9 +107,9 @@ class MainActivity : ComponentActivity() {
         })
         if (savedInstanceState == null) {
             val prefs = getPreferences(MODE_PRIVATE)
-            if (prefs.getInt("shell", 0) != 5) {
+            if (prefs.getInt("shell", 0) != 6) {
                 webView.clearCache(true)
-                prefs.edit().putInt("shell", 5).apply()
+                prefs.edit().putInt("shell", 6).apply()
             }
             webView.loadUrl("https://appassets.androidplatform.net/")
         } else {

@@ -1,4 +1,4 @@
-import { providerById, type ProviderId, type Wire } from "@/lib/kiln/catalog";
+import { liveModel, providerById, type ProviderId, type Wire } from "@/lib/kiln/catalog";
 
 export type ChatTurn = { role: "system" | "user" | "assistant"; content: string };
 
@@ -273,24 +273,26 @@ export function streamChat(
   },
   signal?: AbortSignal,
 ): Response {
+  const model = liveModel(input.model);
+  const next = model === input.model ? input : { ...input, model };
   return sseResponse(async (send) => {
-    const wire = providerById(input.provider).wire;
-    const maxTokens = input.probe ? 32 : 2048;
-    let omitTemperature = wire === "openai" && input.provider === "openai";
+    const wire = providerById(next.provider).wire;
+    const maxTokens = next.probe ? 32 : 2048;
+    let omitTemperature = wire === "openai" && next.provider === "openai";
     const call = async (dropTemperature: boolean) => {
-      if (wire === "anthropic") return anthropicRequest(input, maxTokens, signal);
-      if (wire === "gemini") return geminiRequest(input, maxTokens, dropTemperature, signal);
-      return openaiRequest(input, maxTokens, dropTemperature || omitTemperature, signal);
+      if (wire === "anthropic") return anthropicRequest(next, maxTokens, signal);
+      if (wire === "gemini") return geminiRequest(next, maxTokens, dropTemperature, signal);
+      return openaiRequest(next, maxTokens, dropTemperature || omitTemperature, signal);
     };
     let res = await call(false);
-    if (!res.ok && !input.probe && !signal?.aborted) {
+    if (!res.ok && !next.probe && !signal?.aborted) {
       const err = await res.clone().text();
       if (/temperature|max_tokens|max_completion_tokens/i.test(err)) {
         omitTemperature = true;
         res = await call(true);
       }
     }
-    await readUpstream(res, input.apiKey, (text) => send({ d: text }), wire);
+    await readUpstream(res, next.apiKey, (text) => send({ d: text }), wire);
   });
 }
 
@@ -451,7 +453,7 @@ async function fishSpeech(model: string, voice: string, text: string, apiKey: st
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
-      model: asModel(model),
+      model: asModel(liveModel(model)),
     },
     body: JSON.stringify({
       text,
@@ -473,7 +475,7 @@ function audioResponse(buf: ArrayBuffer, type = "audio/mpeg"): Response {
 }
 
 async function geminiSpeech(model: string, voice: string, text: string, apiKey: string): Promise<Response> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(asModel(model))}:generateContent`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(liveModel(asModel(model)))}:generateContent`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
