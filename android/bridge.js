@@ -107,7 +107,7 @@
         });
       } catch (e) {}
       function send(bodyBytes) {
-        if (bodyBytes && bodyBytes.byteLength > 8000000) {
+        if (bodyBytes && bodyBytes.byteLength > 600000) {
           reject(new Error("That upload is too large for this phone."));
           return;
         }

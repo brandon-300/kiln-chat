@@ -1,6 +1,8 @@
 import { liveModel, providerById, type ProviderId, type Wire } from "@/lib/kiln/catalog";
 
-export type ChatTurn = { role: "system" | "user" | "assistant"; content: string };
+export type ChatImage = { mime: string; data: string };
+
+export type ChatTurn = { role: "system" | "user" | "assistant"; content: string; images?: ChatImage[] };
 
 const PROVIDER_IDS = new Set<ProviderId>([
   "groq",
@@ -130,11 +132,66 @@ function splitSystem(messages: ChatTurn[]): { system: string; turns: ChatTurn[] 
     .map((m) => m.content.trim())
     .filter(Boolean)
     .join("\n\n");
-  const turns = messages.filter((m) => m.role !== "system" && m.content.trim());
+  const turns = messages.filter((m) => m.role !== "system" && (m.content.trim() || !!m.images?.length));
   return { system, turns };
 }
 
 type Emit = (text: string) => void;
+
+const IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+function parseImages(value: unknown): ChatImage[] {
+  if (!Array.isArray(value)) return [];
+  const images: ChatImage[] = [];
+  let total = 0;
+  for (const item of value) {
+    if (images.length >= 3 || !item || typeof item !== "object") continue;
+    const mime = (item as { mime?: unknown }).mime;
+    const raw = (item as { data?: unknown }).data;
+    if (typeof mime !== "string" || !IMAGE_MIME.has(mime) || typeof raw !== "string") continue;
+    const comma = raw.indexOf(",");
+    const payload = (raw.startsWith("data:") && comma >= 0 ? raw.slice(comma + 1) : raw).replace(/\s/g, "");
+    if (!/^[A-Za-z0-9+/]+=*$/.test(payload) || payload.length < 32 || payload.length > 320_000) continue;
+    if (total + payload.length > 420_000) break;
+    total += payload.length;
+    images.push({ mime, data: payload });
+  }
+  return images;
+}
+
+function openaiContent(turn: ChatTurn): string | Record<string, unknown>[] {
+  if (turn.role !== "user" || !turn.images?.length) return turn.content;
+  return [
+    { type: "text", text: turn.content || "Look at the attached image." },
+    ...turn.images.map((img) => ({
+      type: "image_url",
+      image_url: { url: `data:${img.mime};base64,${img.data}` },
+    })),
+  ];
+}
+
+function anthropicContent(turn: ChatTurn): string | Record<string, unknown>[] {
+  if (turn.role !== "user" || !turn.images?.length) return turn.content;
+  return [
+    ...turn.images.map((img) => ({
+      type: "image",
+      source: { type: "base64", media_type: img.mime, data: img.data },
+    })),
+    { type: "text", text: turn.content || "Look at the attached image." },
+  ];
+}
+
+type GeminiPart = { text: string } | { inlineData: { mimeType: string; data: string } };
+
+function geminiParts(turn: ChatTurn): GeminiPart[] {
+  const parts: GeminiPart[] = [];
+  const text = turn.content || (turn.images?.length ? "Look at the attached image." : "");
+  if (text) parts.push({ text });
+  if (turn.role === "user") {
+    for (const img of turn.images ?? []) parts.push({ inlineData: { mimeType: img.mime, data: img.data } });
+  }
+  return parts.length ? parts : [{ text: " " }];
+}
 
 async function readUpstream(res: Response, secret: string, onDelta: Emit, wire: Wire) {
   if (!res.ok) throw new Error(await errorText(res, secret));
@@ -312,7 +369,7 @@ async function openaiRequest(
 ): Promise<Response> {
   const body: Record<string, unknown> = {
     model: input.model,
-    messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+    messages: input.messages.map((m) => ({ role: m.role, content: openaiContent(m) })),
     stream: true,
   };
   if (input.provider === "openai") body.max_completion_tokens = maxTokens;
@@ -344,7 +401,7 @@ async function anthropicRequest(
     model: input.model,
     max_tokens: maxTokens,
     stream: true,
-    messages: turns.map((m) => ({ role: m.role, content: m.content })),
+    messages: turns.map((m) => ({ role: m.role, content: anthropicContent(m) })),
   };
   if (system) body.system = system;
   return fetch("https://api.anthropic.com/v1/messages", {
@@ -366,12 +423,13 @@ async function geminiRequest(
   signal?: AbortSignal,
 ): Promise<Response> {
   const { system, turns } = splitSystem(input.messages);
-  const contents: { role: string; parts: { text: string }[] }[] = [];
+  const contents: { role: string; parts: GeminiPart[] }[] = [];
   for (const turn of turns) {
     const role = turn.role === "assistant" ? "model" : "user";
+    const parts = geminiParts(turn);
     const last = contents[contents.length - 1];
-    if (last && last.role === role) last.parts[0].text += `\n\n${turn.content}`;
-    else contents.push({ role, parts: [{ text: turn.content }] });
+    if (last && last.role === role) last.parts.push(...parts);
+    else contents.push({ role, parts });
   }
   const body: Record<string, unknown> = {
     contents,
@@ -585,12 +643,12 @@ export function parseChatBody(raw: unknown, origin?: string): Parameters<typeof 
     if (!item || typeof item !== "object") continue;
     const role = (item as { role?: unknown }).role;
     const content = (item as { content?: unknown }).content;
-    if ((role !== "system" && role !== "user" && role !== "assistant") || typeof content !== "string") {
-      continue;
-    }
+    if (role !== "system" && role !== "user" && role !== "assistant") continue;
+    if (typeof content !== "string") continue;
     const trimmed = content.trim().slice(0, 16_000);
-    if (!trimmed) continue;
-    messages.push({ role, content: trimmed });
+    const images = role === "user" ? parseImages((item as { images?: unknown }).images) : [];
+    if (!trimmed && images.length === 0) continue;
+    messages.push({ role, content: trimmed, images: images.length ? images : undefined });
   }
   if (!messages.some((m) => m.role === "user")) throw new Error("Write a message first.");
   const temperatureRaw = typeof body.temperature === "number" ? body.temperature : 0.7;

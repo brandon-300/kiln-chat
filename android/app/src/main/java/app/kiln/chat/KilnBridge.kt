@@ -85,7 +85,7 @@ class KilnBridge(private val webView: WebView) {
                 return
             }
         }
-        if (bytes.size > 8_000_000) {
+        if (bytes.size > 600_000) {
             end(id, "That upload is too large for this phone.")
             return
         }

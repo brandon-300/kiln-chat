@@ -2,34 +2,65 @@ package app.kiln.chat
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ClipData
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private lateinit var bridge: KilnBridge
     private var pendingPermission: PermissionRequest? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var cameraUri: Uri? = null
+    private var backBusy = false
+    private var lastExit = 0L
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val request = pendingPermission
         pendingPermission = null
         if (request == null) return@registerForActivityResult
         if (granted) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else request.deny()
+    }
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            if (!openCamera()) launchPicker(null)
+        } else {
+            finishFile(null)
+        }
+    }
+    private val cameraShot = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = cameraUri
+        cameraUri = null
+        if (result.resultCode == Activity.RESULT_OK && uri != null) finishFile(arrayOf(uri)) else finishFile(null)
+    }
+    private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        finishFile(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -53,7 +84,7 @@ class MainActivity : ComponentActivity() {
             mediaPlaybackRequiresUserGesture = false
             cacheMode = WebSettings.LOAD_DEFAULT
             allowFileAccess = false
-            allowContentAccess = false
+            allowContentAccess = true
             setSupportMultipleWindows(false)
             setSupportZoom(false)
             builtInZoomControls = false
@@ -76,6 +107,27 @@ class MainActivity : ComponentActivity() {
                     pendingPermission = request
                     micPermission.launch(Manifest.permission.RECORD_AUDIO)
                 }
+            }
+
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: FileChooserParams?,
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                val capture = params?.isCaptureEnabled == true
+                val accept = params?.acceptTypes?.joinToString(" ").orEmpty()
+                if (capture && (accept.isBlank() || accept.contains("image"))) {
+                    val allowed = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    if (!allowed) {
+                        cameraPermission.launch(Manifest.permission.CAMERA)
+                        return true
+                    }
+                    if (openCamera()) return true
+                }
+                launchPicker(params)
+                return true
             }
         }
         webView.webViewClient = object : WebViewClient() {
@@ -102,14 +154,29 @@ class MainActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else finish()
+                if (!this@MainActivity::webView.isInitialized) return
+                if (keyboardOpen()) {
+                    hideKeyboard()
+                    return
+                }
+                if (backBusy) return
+                backBusy = true
+                webView.evaluateJavascript("(function(){try{return !!(window.__kilnBack&&window.__kilnBack())}catch(e){return false}})()") { result ->
+                    backBusy = false
+                    if (result == "true") return@evaluateJavascript
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastExit < 1600L) finish() else {
+                        lastExit = now
+                        Toast.makeText(this@MainActivity, "Press back again to leave", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         })
         if (savedInstanceState == null) {
             val prefs = getPreferences(MODE_PRIVATE)
-            if (prefs.getInt("shell", 0) != 6) {
+            if (prefs.getInt("shell", 0) != 7) {
                 webView.clearCache(true)
-                prefs.edit().putInt("shell", 6).apply()
+                prefs.edit().putInt("shell", 7).apply()
             }
             webView.loadUrl("https://appassets.androidplatform.net/")
         } else {
@@ -140,6 +207,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        finishFile(null)
         if (this::bridge.isInitialized) bridge.shutdown()
         webView.apply {
             stopLoading()
@@ -148,5 +216,66 @@ class MainActivity : ComponentActivity() {
             destroy()
         }
         super.onDestroy()
+    }
+
+    private fun keyboardOpen(): Boolean {
+        if (!this::webView.isInitialized) return false
+        val insets = ViewCompat.getRootWindowInsets(webView) ?: return false
+        return insets.isVisible(WindowInsetsCompat.Type.ime())
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(webView.windowToken, 0)
+        webView.clearFocus()
+    }
+
+    private fun finishFile(uris: Array<Uri>?) {
+        val callback = fileCallback
+        fileCallback = null
+        callback?.onReceiveValue(uris)
+    }
+
+    private fun openCamera(): Boolean {
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        val uri = runCatching { createTempImageUri() }.getOrNull() ?: return false
+        if (intent.resolveActivity(packageManager) == null) return false
+        cameraUri = uri
+        intent.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+        intent.clipData = ClipData.newUri(contentResolver, "photo", uri)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val resolved = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        for (info in resolved) {
+            grantUriPermission(
+                info.activityInfo.packageName,
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        return runCatching {
+            cameraShot.launch(intent)
+            true
+        }.getOrElse {
+            cameraUri = null
+            false
+        }
+    }
+
+    private fun launchPicker(params: WebChromeClient.FileChooserParams?) {
+        val intent = runCatching { params?.createIntent() }.getOrNull() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        runCatching { picker.launch(intent) }.onFailure { finishFile(null) }
+    }
+
+    private fun createTempImageUri(): Uri {
+        val dir = File(cacheDir, "camera").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 60_000
+        dir.listFiles()?.forEach { file -> if (file.lastModified() < cutoff) file.delete() }
+        val file = File(dir, "shot-${System.currentTimeMillis()}.jpg")
+        file.createNewFile()
+        return FileProvider.getUriForFile(this, "$packageName.files", file)
     }
 }

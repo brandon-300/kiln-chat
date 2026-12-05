@@ -4,6 +4,15 @@ import { DEFAULT_SELECTION, liveModel, type ProviderId } from "@/lib/kiln/catalo
 
 export type ThemeMode = "light" | "dark" | "system";
 
+export type ChatAttachment = {
+  id: string;
+  name: string;
+  kind: "image" | "text";
+  mime: string;
+  image?: string;
+  text?: string;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -11,6 +20,7 @@ export type ChatMessage = {
   createdAt: number;
   pending?: boolean;
   error?: boolean;
+  attachments?: ChatAttachment[];
 };
 
 export type Chat = {
@@ -96,6 +106,53 @@ export const DEFAULT_PROMPT =
 
 const MAX_CHATS = 30;
 const MAX_MESSAGES = 120;
+const STORE_BUDGET = 1_200_000;
+
+function storedSize(chats: Chat[]): number {
+  let size = 2000;
+  for (const chat of chats) {
+    size += chat.title.length + 80;
+    for (const message of chat.messages) {
+      size += message.content.length + 80;
+      for (const file of message.attachments ?? []) {
+        size += file.name.length + (file.text?.length ?? 0) + (file.image?.length ?? 0) + 48;
+      }
+    }
+  }
+  return size;
+}
+
+function fitChats(chats: Chat[]): Chat[] {
+  if (storedSize(chats) <= STORE_BUDGET) return chats;
+  const next = chats.map((chat) => ({
+    ...chat,
+    messages: chat.messages.map((message) => ({
+      ...message,
+      attachments: message.attachments?.map((file) => ({ ...file })),
+    })),
+  }));
+  const strip = (kind: "image" | "text") => {
+    for (let chatIndex = next.length - 1; chatIndex >= 0; chatIndex -= 1) {
+      const messages = next[chatIndex].messages;
+      for (let messageIndex = 0; messageIndex < messages.length; messageIndex += 1) {
+        for (const file of messages[messageIndex].attachments ?? []) {
+          if (kind === "image" && file.image) {
+            file.image = "";
+            if (storedSize(next) <= STORE_BUDGET) return true;
+          }
+          if (kind === "text" && file.text) {
+            file.text = "";
+            if (storedSize(next) <= STORE_BUDGET) return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  if (strip("image")) return next;
+  strip("text");
+  return next;
+}
 
 function uid(): string {
   return crypto.randomUUID();
@@ -172,15 +229,18 @@ export const useKiln = create<KilnState>()(
         }),
       appendMessage: (chatId, message) =>
         set((s) => ({
-          chats: s.chats.map((c) => {
-            if (c.id !== chatId) return c;
-            const messages = [...c.messages, message].slice(-MAX_MESSAGES);
-            const title =
-              c.title === "New chat" && message.role === "user"
-                ? message.content.replace(/\s+/g, " ").trim().slice(0, 48) || "New chat"
-                : c.title;
-            return { ...c, messages, title, updatedAt: Date.now() };
-          }),
+          chats: fitChats(
+            s.chats.map((c) => {
+              if (c.id !== chatId) return c;
+              const messages = [...c.messages, message].slice(-MAX_MESSAGES);
+              const titleSource =
+                message.role === "user"
+                  ? message.content.replace(/\s+/g, " ").trim() || message.attachments?.[0]?.name || ""
+                  : "";
+              const title = c.title === "New chat" && titleSource ? titleSource.slice(0, 48) : c.title;
+              return { ...c, messages, title, updatedAt: Date.now() };
+            }),
+          ),
         })),
       updateMessage: (chatId, messageId, patch) =>
         set((s) => ({

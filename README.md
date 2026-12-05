@@ -13,7 +13,9 @@ You bring your own API keys. Kiln does not ship a shared key.
 
 1. Open Settings and paste a key for the provider you want.
 2. Open Models and pick one. If a lab renames a model, type the new id in the model sheet. Kiln sends that id as-is.
-3. Write in the box, or use the microphone. Enter sends on a keyboard. On a phone, use the send button.
+3. Write in the box, or use the microphone. The plus button adds a photo, a text file, or a PDF. Enter sends on a keyboard. On a phone, use the round button at the end of the box. While a reply is coming in, that same button stops it.
 4. The sun and moon button switches between light and dark. Settings also has a system option.
+
+On the phone, back closes a menu or returns to the start screen. Press it again there to leave the app.
 
 Chats, keys, and the theme are stored in this browser only.

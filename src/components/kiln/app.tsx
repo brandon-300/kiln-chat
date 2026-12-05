@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import {
+  Camera,
   Check,
   Copy,
+  FileText,
+  Image as ImageIcon,
   Menu,
   Mic,
   Moon,
@@ -34,15 +37,18 @@ import {
   type ProviderId,
 } from "@/lib/kiln/catalog";
 import { pickRecorderMime, postChat, speakText, stopSpeech, testKey, transcribeBlob } from "@/lib/kiln/client";
+import { readFiles, turnsFromMessages, type PendingFile } from "@/lib/kiln/files";
 import { Markdown } from "@/lib/kiln/markdown";
 import {
   applyTheme,
   resolvedDark,
   useKiln,
+  type ChatAttachment,
   type ChatMessage,
   type ThemeMode,
   type VoiceSettings,
 } from "@/lib/kiln/store";
+import type { ChatTurn } from "@/lib/kiln/upstream";
 
 const PROMPTS = [
   "Explain shear force like I am new to it",
@@ -192,12 +198,18 @@ export function KilnApp() {
   const [probe, setProbe] = useState<string | null>(null);
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
   const [keyNote, setKeyNote] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [attachOpen, setAttachOpen] = useState(false);
 
   const threadRef = useRef<HTMLDivElement>(null);
   const pinRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  const attachRef = useRef<HTMLDivElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const galleryRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const active = chats.find((chat) => chat.id === activeId) ?? null;
   const [dark, setDark] = useState(true);
 
@@ -235,6 +247,56 @@ export function KilnApp() {
   }, [active?.messages, busy]);
 
   useEffect(() => {
+    const view = window as Window & { __kilnBack?: () => boolean };
+    view.__kilnBack = () => {
+      if (confirmDelete) {
+        setConfirmDelete(null);
+        return true;
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        setFocusKey(null);
+        return true;
+      }
+      if (modelsOpen) {
+        setModelsOpen(false);
+        return true;
+      }
+      if (chatsOpen) {
+        setChatsOpen(false);
+        setConfirmDelete(null);
+        return true;
+      }
+      if (attachOpen) {
+        setAttachOpen(false);
+        return true;
+      }
+      const state = useKiln.getState();
+      const chat = state.chats.find((item) => item.id === state.activeId);
+      if (chat && chat.messages.length > 0) {
+        abortRef.current?.abort();
+        setActive(null);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete view.__kilnBack;
+    };
+  }, [attachOpen, chatsOpen, confirmDelete, modelsOpen, setActive, settingsOpen]);
+
+  useEffect(() => {
+    if (!attachOpen) return;
+    const onPointer = (event: PointerEvent) => {
+      const node = attachRef.current;
+      if (node && event.target instanceof Node && node.contains(event.target)) return;
+      setAttachOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+  }, [attachOpen]);
+
+  useEffect(() => {
     const box = boxRef.current;
     if (!box) return;
     box.style.height = "0px";
@@ -252,7 +314,7 @@ export function KilnApp() {
     setSettingsOpen(true);
   }
 
-  async function runReply(chatId: string, asstId: string, prior: { role: "system" | "user" | "assistant"; content: string }[]) {
+  async function runReply(chatId: string, asstId: string, prior: ChatTurn[]) {
     const state = useKiln.getState();
     const key = state.keys[state.selection.provider] ?? "";
     if (key.trim().length < 8) {
@@ -325,13 +387,27 @@ export function KilnApp() {
     }
   }
 
+  function historyFor(chatId: string, skipId: string): ChatTurn[] {
+    const prompt = useKiln.getState().systemPrompt.trim();
+    const messages = useKiln.getState().chats.find((chat) => chat.id === chatId)?.messages ?? [];
+    const turns = turnsFromMessages(messages.filter((message) => message.id !== skipId));
+    return prompt ? [{ role: "system", content: prompt }, ...turns] : turns;
+  }
+
   async function send(text: string) {
     const clean = text.trim();
-    if (!clean || busy) return;
+    const attached = files;
+    if ((!clean && attached.length === 0) || busy) return;
     const state = useKiln.getState();
     let chatId = state.activeId;
     if (!chatId || !state.chats.some((chat) => chat.id === chatId)) chatId = startChat();
-    const user: ChatMessage = { id: crypto.randomUUID(), role: "user", content: clean, createdAt: Date.now() };
+    const user: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: clean,
+      createdAt: Date.now(),
+      attachments: attached.length ? attached : undefined,
+    };
     const asst: ChatMessage = {
       id: crypto.randomUUID(),
       role: "assistant",
@@ -342,17 +418,10 @@ export function KilnApp() {
     appendMessage(chatId, user);
     appendMessage(chatId, asst);
     setDraft("");
+    setFiles([]);
+    setAttachOpen(false);
     pinRef.current = true;
-    const prompt = state.systemPrompt.trim();
-    const history = [
-      ...(prompt ? [{ role: "system" as const, content: prompt }] : []),
-      ...useKiln
-        .getState()
-        .chats.find((chat) => chat.id === chatId)!
-        .messages.filter((m) => m.id !== asst.id && m.content && !m.error)
-        .map((m) => ({ role: m.role, content: m.content })),
-    ];
-    await runReply(chatId, asst.id, history);
+    await runReply(chatId, asst.id, historyFor(chatId, asst.id));
   }
 
   async function regenerate() {
@@ -371,16 +440,7 @@ export function KilnApp() {
       pending: true,
     };
     appendMessage(active.id, asst);
-    const prompt = useKiln.getState().systemPrompt.trim();
-    const history = [
-      ...(prompt ? [{ role: "system" as const, content: prompt }] : []),
-      ...useKiln
-        .getState()
-        .chats.find((chat) => chat.id === active.id)!
-        .messages.filter((m) => m.id !== asst.id && m.content && !m.error)
-        .map((m) => ({ role: m.role, content: m.content })),
-    ];
-    await runReply(active.id, asst.id, history);
+    await runReply(active.id, asst.id, historyFor(active.id, asst.id));
   }
 
   async function playVoice(messageId: string, text: string) {
@@ -475,6 +535,28 @@ export function KilnApp() {
     } catch {
       setBanner("Allow the microphone, then try again.");
     }
+  }
+
+  async function onPicked(event: ChangeEvent<HTMLInputElement>) {
+    const list = event.target.files;
+    if (!list?.length) return;
+    const picked = Array.from(list);
+    event.target.value = "";
+    setAttachOpen(false);
+    try {
+      const result = await readFiles(picked);
+      const room = Math.max(0, 3 - files.length);
+      setFiles((current) => [...current, ...result.files].slice(0, 3));
+      if (result.error || result.files.length > room) setBanner(result.error || "Three files at a time.");
+      else setBanner("");
+    } catch (error) {
+      setBanner(error instanceof Error ? error.message : "Couldn't read that file.");
+    }
+  }
+
+  function openPicker(input: HTMLInputElement | null) {
+    setAttachOpen(false);
+    input?.click();
   }
 
   async function copyText(id: string, text: string) {
@@ -644,18 +726,28 @@ export function KilnApp() {
           </p>
         ) : null}
         <div className="composer">
-          <div className="mb-1 flex items-center gap-2 px-1">
+          <div className="mb-1 flex items-center px-1">
             <button type="button" className="model-chip min-w-0" onClick={() => setModelsOpen(true)}>
               <span className="truncate">{currentLabel}</span>
               <span className="shrink-0 text-muted">{providerById(selection.provider).name}</span>
             </button>
-            {busy ? (
-              <button type="button" className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-full bg-fg px-3 text-xs font-medium text-bg" onClick={stop}>
-                <Square className="size-3.5" />
-                Stop
-              </button>
-            ) : null}
           </div>
+          {files.length ? (
+            <div className="flex gap-2 overflow-x-auto px-1 pb-2">
+              {files.map((file) => (
+                <div key={file.id} className="attach-chip">
+                  {file.kind === "image" && file.image ? (
+                    <img src={file.image} alt="" />
+                  ) : (
+                    <span className="block max-w-32 truncate px-2 text-xs">{file.name}</span>
+                  )}
+                  <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles((current) => current.filter((item) => item.id !== file.id))}>
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
           <form
             className="flex items-end gap-1"
             onSubmit={(event) => {
@@ -663,6 +755,33 @@ export function KilnApp() {
               void send(draft);
             }}
           >
+            <div className="relative shrink-0" ref={attachRef}>
+              {attachOpen ? (
+                <div className="attach-menu" role="menu">
+                  <button type="button" role="menuitem" onClick={() => openPicker(cameraRef.current)}>
+                    <Camera className="size-5" />
+                    Camera
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => openPicker(galleryRef.current)}>
+                    <ImageIcon className="size-5" />
+                    Gallery
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => openPicker(fileRef.current)}>
+                    <FileText className="size-5" />
+                    Files
+                  </button>
+                </div>
+              ) : null}
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Add a file"
+                aria-expanded={attachOpen}
+                onClick={() => setAttachOpen((open) => !open)}
+              >
+                <Plus className="size-5" />
+              </button>
+            </div>
             <button
               type="button"
               className={`icon-btn shrink-0 ${recording ? "text-accent" : ""}`}
@@ -692,14 +811,25 @@ export function KilnApp() {
               />
             </label>
             <button
-              type="submit"
-              className="mb-1 grid size-10 shrink-0 place-items-center rounded-full bg-accent text-accent-fg disabled:opacity-35"
-              aria-label="Send"
-              disabled={busy || !draft.trim()}
+              type={busy ? "button" : "submit"}
+              className="send-btn"
+              aria-label={busy ? "Stop" : "Send"}
+              disabled={!busy && !draft.trim() && files.length === 0}
+              onClick={busy ? stop : undefined}
             >
-              <Send className="size-4" />
+              {busy ? <Square className="size-3.5 fill-current" /> : <Send className="size-4" />}
             </button>
           </form>
+          <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="sr-only" onChange={(event) => void onPicked(event)} />
+          <input ref={galleryRef} type="file" accept="image/*" multiple className="sr-only" onChange={(event) => void onPicked(event)} />
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*,text/plain,text/markdown,text/csv,application/json,application/pdf,.txt,.md,.csv,.json,.pdf,.log,.yaml,.yml"
+            multiple
+            className="sr-only"
+            onChange={(event) => void onPicked(event)}
+          />
         </div>
       </div>
 
@@ -1196,11 +1326,19 @@ function MessageRow({
   onRetry: () => void;
 }) {
   const mine = message.role === "user";
+  const attachments = message.attachments ?? [];
   return (
     <article className={`msg flex ${mine ? "justify-end" : "justify-start"}`}>
       <div className={mine ? "user-bubble" : "w-full max-w-none"}>
+        {attachments.length ? (
+          <div className={message.content ? "mb-2 flex flex-col gap-2" : "flex flex-col gap-2"}>
+            {attachments.map((file) => (
+              <AttachmentView key={file.id} file={file} mine={mine} />
+            ))}
+          </div>
+        ) : null}
         {mine ? (
-          <p className="whitespace-pre-wrap text-[15px] leading-relaxed">{message.content}</p>
+          message.content ? <p className="whitespace-pre-wrap text-[15px] leading-relaxed">{message.content}</p> : null
         ) : message.pending ? (
           <p className="whitespace-pre-wrap text-[15px] leading-relaxed">
             {message.content}
@@ -1229,4 +1367,10 @@ function MessageRow({
       </div>
     </article>
   );
+}
+
+function AttachmentView({ file, mine }: { file: ChatAttachment; mine: boolean }) {
+  const image = file.kind === "image" && file.image?.startsWith("data:image/") ? file.image : "";
+  if (image) return <img src={image} alt={file.name} className="max-h-44 w-full rounded-xl object-cover" />;
+  return <span className={`block truncate rounded-lg px-2 py-1 text-xs ${mine ? "bg-black/10" : "bg-surface-2 text-muted"}`}>{file.name}</span>;
 }
