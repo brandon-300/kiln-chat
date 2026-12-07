@@ -37,7 +37,7 @@ import {
   type ProviderId,
 } from "@/lib/kiln/catalog";
 import { pickRecorderMime, postChat, speakText, stopSpeech, testKey, transcribeBlob } from "@/lib/kiln/client";
-import { readFiles, turnsFromMessages, type PendingFile } from "@/lib/kiln/files";
+import { readFiles, turnsFromMessages } from "@/lib/kiln/files";
 import { Markdown } from "@/lib/kiln/markdown";
 import {
   applyTheme,
@@ -89,41 +89,28 @@ function Sheet({
   children: ReactNode;
 }) {
   const [present, setPresent] = useState(false);
-  const [shown, setShown] = useState(false);
-  const panelRef = useRef<HTMLDivElement>(null);
+  const [closing, setClosing] = useState(false);
 
   useEffect(() => {
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (open) {
-      setPresent(true);
-      if (reduce) setShown(true);
-      return;
-    }
-    setShown(false);
     if (reduce) {
-      setPresent(false);
+      setClosing(false);
+      setPresent(open);
       return;
     }
-    const timer = window.setTimeout(() => setPresent(false), 300);
+    if (open) {
+      setPresent(false);
+      setClosing(false);
+      const frame = requestAnimationFrame(() => setPresent(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      setPresent(false);
+      setClosing(false);
+    }, 240);
     return () => window.clearTimeout(timer);
   }, [open]);
-
-  useEffect(() => {
-    if (!present || !open) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setShown(true);
-      return;
-    }
-    panelRef.current?.getBoundingClientRect();
-    let inner = 0;
-    const outer = requestAnimationFrame(() => {
-      inner = requestAnimationFrame(() => setShown(true));
-    });
-    return () => {
-      cancelAnimationFrame(outer);
-      cancelAnimationFrame(inner);
-    };
-  }, [present, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -136,13 +123,12 @@ function Sheet({
 
   if (!present) return null;
   return (
-    <div className={`sheet fixed inset-0 z-40${shown ? " sheet-open" : ""}`}>
+    <div className={`sheet fixed inset-0 z-40${closing ? " sheet-closing" : ""}`}>
       <button type="button" className="sheet-backdrop absolute inset-0 bg-ink/40" aria-label="Close" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        ref={panelRef}
         className={`sheet-panel absolute inset-y-0 flex w-full max-w-md flex-col ${side === "left" ? "sheet-left left-0" : "sheet-right right-0"}`}
       >
         <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line px-4">
@@ -156,6 +142,8 @@ function Sheet({
     </div>
   );
 }
+
+type DraftFile = ChatAttachment & { status: "reading" | "ready"; preview?: string };
 
 export function KilnApp() {
   const chats = useKiln((s) => s.chats);
@@ -198,7 +186,7 @@ export function KilnApp() {
   const [probe, setProbe] = useState<string | null>(null);
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
   const [keyNote, setKeyNote] = useState<Record<string, { ok: boolean; text: string }>>({});
-  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [files, setFiles] = useState<DraftFile[]>([]);
   const [attachOpen, setAttachOpen] = useState(false);
 
   const threadRef = useRef<HTMLDivElement>(null);
@@ -396,8 +384,8 @@ export function KilnApp() {
 
   async function send(text: string) {
     const clean = text.trim();
-    const attached = files;
-    if ((!clean && attached.length === 0) || busy) return;
+    const attached = files.filter((file) => file.status === "ready");
+    if (files.some((file) => file.status === "reading") || (!clean && attached.length === 0) || busy) return;
     const state = useKiln.getState();
     let chatId = state.activeId;
     if (!chatId || !state.chats.some((chat) => chat.id === chatId)) chatId = startChat();
@@ -406,7 +394,9 @@ export function KilnApp() {
       role: "user",
       content: clean,
       createdAt: Date.now(),
-      attachments: attached.length ? attached : undefined,
+      attachments: attached.length
+        ? attached.map(({ id, name, kind, mime, image, text: body }) => ({ id, name, kind, mime, image, text: body }))
+        : undefined,
     };
     const asst: ChatMessage = {
       id: crypto.randomUUID(),
@@ -418,6 +408,9 @@ export function KilnApp() {
     appendMessage(chatId, user);
     appendMessage(chatId, asst);
     setDraft("");
+    for (const file of files) {
+      if (file.preview) URL.revokeObjectURL(file.preview);
+    }
     setFiles([]);
     setAttachOpen(false);
     pinRef.current = true;
@@ -537,20 +530,59 @@ export function KilnApp() {
     }
   }
 
+  function dropFile(id: string) {
+    setFiles((current) => {
+      const found = current.find((item) => item.id === id);
+      if (found?.preview) URL.revokeObjectURL(found.preview);
+      return current.filter((item) => item.id !== id);
+    });
+  }
+
   async function onPicked(event: ChangeEvent<HTMLInputElement>) {
     const list = event.target.files;
     if (!list?.length) return;
     const picked = Array.from(list);
     event.target.value = "";
     setAttachOpen(false);
-    try {
-      const result = await readFiles(picked);
-      const room = Math.max(0, 3 - files.length);
-      setFiles((current) => [...current, ...result.files].slice(0, 3));
-      if (result.error || result.files.length > room) setBanner(result.error || "Three files at a time.");
-      else setBanner("");
-    } catch (error) {
-      setBanner(error instanceof Error ? error.message : "Couldn't read that file.");
+    const room = Math.max(0, 3 - files.length);
+    const batch = picked.slice(0, room);
+    if (!batch.length || picked.length > room) setBanner("Three files at a time.");
+    else setBanner("");
+    const placeholders: DraftFile[] = batch.map((file) => {
+      const raw = file.name?.trim() || "";
+      const imageish =
+        file.type.startsWith("image/") ||
+        /\.(jpe?g|png|webp|gif|heic|heif|bmp)$/i.test(raw) ||
+        !file.type ||
+        file.type === "application/octet-stream";
+      const named = raw || (imageish ? "Photo" : "File");
+      return {
+        id: crypto.randomUUID(),
+        name: named,
+        kind: imageish ? "image" : "text",
+        mime: file.type || "application/octet-stream",
+        preview: imageish ? URL.createObjectURL(file) : undefined,
+        status: "reading" as const,
+      };
+    });
+    setFiles((current) => [...current, ...placeholders].slice(0, 3));
+    for (const [index, file] of batch.entries()) {
+      const holder = placeholders[index];
+      if (!holder) continue;
+      try {
+        const result = await readFiles([file]);
+        const ready = result.files[0];
+        if (!ready) throw new Error(result.error || "Couldn't read that file.");
+        setFiles((current) => current.map((item) => (item.id === holder.id ? { ...ready, id: holder.id, status: "ready" } : item)));
+        if (holder.preview) {
+          const preview = holder.preview;
+          requestAnimationFrame(() => URL.revokeObjectURL(preview));
+        }
+        if (result.error) setBanner(result.error);
+      } catch (error) {
+        setBanner(error instanceof Error ? error.message : "Couldn't read that file.");
+        dropFile(holder.id);
+      }
     }
   }
 
@@ -733,18 +765,9 @@ export function KilnApp() {
             </button>
           </div>
           {files.length ? (
-            <div className="flex gap-2 overflow-x-auto px-1 pb-2">
+            <div className="attach-row">
               {files.map((file) => (
-                <div key={file.id} className="attach-chip">
-                  {file.kind === "image" && file.image ? (
-                    <img src={file.image} alt="" />
-                  ) : (
-                    <span className="block max-w-32 truncate px-2 text-xs">{file.name}</span>
-                  )}
-                  <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles((current) => current.filter((item) => item.id !== file.id))}>
-                    <X className="size-3" />
-                  </button>
-                </div>
+                <DraftChip key={file.id} file={file} onRemove={() => dropFile(file.id)} />
               ))}
             </div>
           ) : null}
@@ -814,7 +837,7 @@ export function KilnApp() {
               type={busy ? "button" : "submit"}
               className="send-btn"
               aria-label={busy ? "Stop" : "Send"}
-              disabled={!busy && !draft.trim() && files.length === 0}
+              disabled={busy ? false : files.some((file) => file.status === "reading") || (!draft.trim() && !files.some((file) => file.status === "ready"))}
               onClick={busy ? stop : undefined}
             >
               {busy ? <Square className="size-3.5 fill-current" /> : <Send className="size-4" />}
@@ -1305,6 +1328,24 @@ function Select({
         ))}
       </select>
     </label>
+  );
+}
+
+function DraftChip({ file, onRemove }: { file: DraftFile; onRemove: () => void }) {
+  const [broken, setBroken] = useState(false);
+  const src = broken ? undefined : file.image || file.preview;
+  return (
+    <div className={`attach-chip${file.status === "reading" ? " is-reading" : ""}`}>
+      {src ? <img src={src} alt="" onError={() => setBroken(true)} /> : (
+        <span className="attach-glyph" aria-hidden="true">
+          <FileText className="size-5" />
+        </span>
+      )}
+      <span className="attach-name">{file.name}</span>
+      <button type="button" aria-label={`Remove ${file.name}`} onClick={onRemove}>
+        <X className="size-3" />
+      </button>
+    </div>
   );
 }
 

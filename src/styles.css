@@ -84,6 +84,7 @@
     .sheet-section,
     .choice,
     .attach-menu,
+    .attach-chip,
     .sheet-open .sheet-body {
       animation: none;
       transition: none;
@@ -127,66 +128,50 @@
 }
 
 .sheet-backdrop {
-  opacity: 0;
-  transition: opacity 280ms ease;
+  animation: kiln-fade 220ms ease both;
 }
 
 .sheet-panel {
-  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
-.sheet-right {
-  transform: translate3d(100%, 0, 0);
-}
-
 .sheet-left {
-  transform: translate3d(-100%, 0, 0);
+  animation: kiln-from-left 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.sheet-open .sheet-backdrop {
-  opacity: 1;
+.sheet-right {
+  animation: kiln-from-right 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.sheet-open .sheet-panel {
-  transform: translate3d(0, 0, 0);
+.sheet-closing .sheet-backdrop {
+  animation: kiln-fade 200ms ease reverse both;
 }
 
-.sheet-open .sheet-right {
-  @starting-style {
-    transform: translate3d(100%, 0, 0);
-  }
+.sheet-closing .sheet-left {
+  animation: kiln-from-left 220ms cubic-bezier(0.22, 1, 0.36, 1) reverse both;
 }
 
-.sheet-open .sheet-left {
-  @starting-style {
-    transform: translate3d(-100%, 0, 0);
-  }
-}
-
-.sheet-open .sheet-backdrop {
-  @starting-style {
-    opacity: 0;
-  }
+.sheet-closing .sheet-right {
+  animation: kiln-from-right 220ms cubic-bezier(0.22, 1, 0.36, 1) reverse both;
 }
 
 .sheet-section {
-  animation: kiln-rise 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: kiln-rise 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.sheet-open .sheet-section:nth-child(2) {
+.sheet-section:nth-child(2) {
   animation-delay: 40ms;
 }
 
-.sheet-open .sheet-section:nth-child(3) {
+.sheet-section:nth-child(3) {
   animation-delay: 70ms;
 }
 
-.sheet-open .sheet-section:nth-child(4) {
+.sheet-section:nth-child(4) {
   animation-delay: 100ms;
 }
 
-.sheet-open .sheet-section:nth-child(n + 5) {
+.sheet-section:nth-child(n + 5) {
   animation-delay: 130ms;
 }
 
@@ -196,6 +181,33 @@
 
 .rise {
   animation: kiln-rise 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes kiln-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes kiln-from-left {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kiln-from-right {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 @keyframes kiln-rise {
@@ -301,29 +313,59 @@
   background: var(--color-surface-2);
 }
 
+.attach-row {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 4px 8px;
+}
+
 .attach-chip {
   position: relative;
   display: flex;
-  height: 64px;
-  min-width: 64px;
-  max-width: 148px;
+  height: 72px;
+  min-width: 132px;
+  max-width: 220px;
   flex: 0 0 auto;
   align-items: center;
+  gap: 8px;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--color-surface-2);
+  padding-right: 28px;
+  animation: kiln-rise 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.attach-chip img {
-  height: 64px;
-  width: 64px;
+.attach-chip.is-reading {
+  opacity: 0.72;
+}
+
+.attach-chip img,
+.attach-glyph {
+  height: 72px;
+  width: 72px;
+  flex: 0 0 auto;
   object-fit: cover;
+}
+
+.attach-glyph {
+  display: grid;
+  place-items: center;
+  color: var(--color-muted);
+}
+
+.attach-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
 }
 
 .attach-chip button {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 6px;
+  right: 6px;
   display: grid;
   width: 22px;
   height: 22px;

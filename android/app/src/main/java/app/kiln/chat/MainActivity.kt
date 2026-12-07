@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK && uri != null) finishFile(arrayOf(uri)) else finishFile(null)
     }
     private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        finishFile(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
+        finishFile(chosenUris(result.resultCode, result.data))
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -174,9 +174,9 @@ class MainActivity : ComponentActivity() {
         })
         if (savedInstanceState == null) {
             val prefs = getPreferences(MODE_PRIVATE)
-            if (prefs.getInt("shell", 0) != 7) {
+            if (prefs.getInt("shell", 0) != 8) {
                 webView.clearCache(true)
-                prefs.edit().putInt("shell", 7).apply()
+                prefs.edit().putInt("shell", 8).apply()
             }
             webView.loadUrl("https://appassets.androidplatform.net/")
         } else {
@@ -267,7 +267,19 @@ class MainActivity : ComponentActivity() {
             type = "*/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { picker.launch(intent) }.onFailure { finishFile(null) }
+    }
+
+    private fun chosenUris(resultCode: Int, data: Intent?): Array<Uri>? {
+        if (resultCode != Activity.RESULT_OK || data == null) return null
+        val parsed = WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+        if (parsed != null && parsed.isNotEmpty()) return parsed
+        val clip = data.clipData
+        if (clip != null && clip.itemCount > 0) {
+            return Array(clip.itemCount) { index -> clip.getItemAt(index).uri }
+        }
+        return data.data?.let { arrayOf(it) }
     }
 
     private fun createTempImageUri(): Uri {

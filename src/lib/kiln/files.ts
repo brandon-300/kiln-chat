@@ -21,8 +21,8 @@ export async function readFiles(list: FileList | File[]): Promise<{ files: Pendi
 }
 
 async function readOne(file: File): Promise<PendingFile> {
-  const name = file.name || "file";
-  if (file.type.startsWith("image/") || IMAGE_EXT.test(name)) return compressImage(file, name);
+  const name = cleanName(file);
+  if (await looksLikeImage(file)) return compressImage(file, name);
   if (file.type === "application/pdf" || name.toLowerCase().endsWith(".pdf")) {
     return {
       id: crypto.randomUUID(),
@@ -39,6 +39,25 @@ async function readOne(file: File): Promise<PendingFile> {
     return { id: crypto.randomUUID(), name, kind: "text", mime: file.type || "text/plain", text };
   }
   throw new Error("Send a photo or a text file.");
+}
+
+function cleanName(file: File): string {
+  const name = file.name?.trim();
+  if (name && name !== "undefined") return name;
+  if (file.type.startsWith("image/")) return "Photo";
+  return "File";
+}
+
+async function looksLikeImage(file: File): Promise<boolean> {
+  if (file.type.startsWith("image/") || IMAGE_EXT.test(file.name || "")) return true;
+  if (file.type && file.type !== "application/octet-stream") return false;
+  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  if (head.length < 3) return false;
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return true;
+  if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) return true;
+  if (head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46) return true;
+  if (head[0] === 0x42 && head[1] === 0x4d) return true;
+  return head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46 && head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50;
 }
 
 async function compressImage(file: File, name: string): Promise<PendingFile> {

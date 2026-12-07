@@ -2,7 +2,7 @@
 
 Kiln is aimed at phones like the Infinix Hot 50i (HD screen, a small processor, limited RAM).
 
-- Menus slide in, and settings sections ease into place. Motion stays on transform and opacity so the phone does not repaint the whole screen.
+- Menus slide in from the side. The file you pick appears in the message box before it is scaled down. Motion stays on transform and opacity so the phone does not repaint the whole screen.
 - Fonts are a few small files (Outfit and Fraunces), not a full family.
 - Long threads skip offscreen message layout. A chat keeps the latest 120 messages. The device keeps the latest 30 chats.
 - Streaming text is plain until the reply is done, so the phone is not re-parsing markdown on every token.
