@@ -8,6 +8,8 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.io.FileOutputStream
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -15,7 +17,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class KilnBridge(private val webView: WebView) {
+    var onFile: ((mode: String, file: File, mime: String, name: String) -> Unit)? = null
     private val calls = ConcurrentHashMap<String, okhttp3.Call>()
+    private val shares = ConcurrentHashMap<String, ShareWrite>()
     private val pool: ExecutorService = Executors.newFixedThreadPool(2)
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -34,8 +38,46 @@ class KilnBridge(private val webView: WebView) {
     fun shutdown() {
         calls.values.forEach { runCatching { it.cancel() } }
         calls.clear()
+        shares.values.forEach { write ->
+            runCatching { write.stream.close() }
+            runCatching { write.file.delete() }
+        }
+        shares.clear()
         pool.shutdownNow()
         client.dispatcher.cancelAll()
+    }
+
+    @JavascriptInterface
+    fun shareStart(id: String, name: String, mime: String, mode: String) {
+        if (!FILE_ID.matches(id)) return
+        val previous = shares.remove(id)
+        if (previous != null) {
+            runCatching { previous.stream.close() }
+            runCatching { previous.file.delete() }
+        }
+        val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(60).ifBlank { "file" }
+        val dir = File(webView.context.cacheDir, "share").apply { mkdirs() }
+        val file = File(dir, "$id-$safe")
+        shares[id] = ShareWrite(file, FileOutputStream(file), mime.ifBlank { "application/octet-stream" }.take(80), safe, if (mode == "save") "save" else "share")
+    }
+
+    @JavascriptInterface
+    fun shareChunk(id: String, b64: String) {
+        val write = shares[id] ?: return
+        if (!FILE_ID.matches(id) || b64.length > 400_000 || write.size > 80_000_000) return
+        val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
+        synchronized(write) {
+            if (write.size + bytes.size > 80_000_000) return
+            write.stream.write(bytes)
+            write.size += bytes.size
+        }
+    }
+
+    @JavascriptInterface
+    fun shareFinish(id: String) {
+        val write = shares.remove(id) ?: return
+        runCatching { write.stream.close() }
+        webView.post { onFile?.invoke(write.mode, write.file, write.mime, write.name) }
     }
 
     @JavascriptInterface
@@ -181,6 +223,7 @@ class KilnBridge(private val webView: WebView) {
 
     companion object {
         private val ID = Regex("^[A-Za-z0-9]{6,40}$")
+        private val FILE_ID = Regex("^[A-Za-z0-9-]{8,80}$")
         private val IPV4 = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
         private val ALLOWED_HEADERS = setOf(
             "authorization",
@@ -213,4 +256,13 @@ class KilnBridge(private val webView: WebView) {
             "wordsapiv1.p.rapidapi.com",
         )
     }
+
+    private class ShareWrite(
+        val file: File,
+        val stream: FileOutputStream,
+        val mime: String,
+        val name: String,
+        val mode: String,
+        var size: Long = 0,
+    )
 }

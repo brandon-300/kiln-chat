@@ -362,7 +362,7 @@
   font-size: 13px;
 }
 
-.attach-chip button {
+.attach-chip .attach-x {
   position: absolute;
   top: 6px;
   right: 6px;
@@ -427,6 +427,44 @@
 
 .sheet-panel {
   background: var(--color-surface);
+}
+
+.file-view {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: #141210;
+  color: #f6f3ee;
+  animation: kiln-fade 180ms ease both;
+}
+
+.file-view pre {
+  color: #f6f3ee;
+}
+
+.file-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 12px 16px max(16px, env(safe-area-inset-bottom));
+}
+
+.file-actions button {
+  display: flex;
+  height: 52px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 16px;
+  background: #2a2622;
+  color: #f6f3ee;
+  font-size: 16px;
+}
+
+.file-actions button:disabled {
+  opacity: 0.6;
 }
 
 .card {

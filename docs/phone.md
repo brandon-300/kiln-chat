@@ -7,7 +7,7 @@ Kiln is aimed at phones like the Infinix Hot 50i (HD screen, a small processor, 
 - Long threads skip offscreen message layout. A chat keeps the latest 120 messages. The device keeps the latest 30 chats.
 - Streaming text is plain until the reply is done, so the phone is not re-parsing markdown on every token.
 - The composer uses the dynamic viewport so the keyboard does not cover the box.
-- Photos are resized before they are stored or sent. Older photos and long files are dropped from device storage once the saved chats get large.
+- Photos are resized before they are stored or sent. A video, zip, or other file stays on the phone for this visit so you can open, download, or share it. Older photos and long text are dropped from device storage once the saved chats get large.
 - Back closes whatever is open, then leaves the conversation, and only exits from the start screen after a second press.
 - Install the APK from the GitHub release if you want Kiln outside the browser. See [Android install](android.md). The package is one screen, no background service, and it refuses responses over 4 MB.
 

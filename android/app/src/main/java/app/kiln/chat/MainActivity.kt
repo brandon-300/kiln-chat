@@ -59,8 +59,19 @@ class MainActivity : ComponentActivity() {
         cameraUri = null
         if (result.resultCode == Activity.RESULT_OK && uri != null) finishFile(arrayOf(uri)) else finishFile(null)
     }
+    private var pendingSave: File? = null
     private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         finishFile(chosenUris(result.resultCode, result.data))
+    }
+    private val createDoc = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val src = pendingSave
+        pendingSave = null
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || src == null || uri == null) return@registerForActivityResult
+        runCatching {
+            contentResolver.openOutputStream(uri)?.use { out -> src.inputStream().use { input -> input.copyTo(out) } }
+        }
+        runCatching { src.delete() }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -73,6 +84,7 @@ class MainActivity : ComponentActivity() {
         webView = WebView(this)
         setContentView(webView)
         bridge = KilnBridge(webView)
+        bridge.onFile = { mode, file, mime, name -> handoff(mode, file, mime, name) }
         webView.setBackgroundColor(0xFF0F0E0C.toInt())
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -174,9 +186,9 @@ class MainActivity : ComponentActivity() {
         })
         if (savedInstanceState == null) {
             val prefs = getPreferences(MODE_PRIVATE)
-            if (prefs.getInt("shell", 0) != 8) {
+            if (prefs.getInt("shell", 0) != 9) {
                 webView.clearCache(true)
-                prefs.edit().putInt("shell", 8).apply()
+                prefs.edit().putInt("shell", 9).apply()
             }
             webView.loadUrl("https://appassets.androidplatform.net/")
         } else {
@@ -230,6 +242,34 @@ class MainActivity : ComponentActivity() {
         webView.clearFocus()
     }
 
+    private fun handoff(mode: String, file: File, mime: String, name: String) {
+        if (!file.exists() || file.length() <= 0L) return
+        if (mode == "save") {
+            pendingSave = file
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = mime
+                putExtra(Intent.EXTRA_TITLE, name)
+            }
+            runCatching { createDoc.launch(intent) }.onFailure { shareSheet(file, mime, name) }
+            return
+        }
+        shareSheet(file, mime, name)
+    }
+
+    private fun shareSheet(file: File, mime: String, name: String) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, "Share")
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivity(chooser) }
+    }
+
     private fun finishFile(uris: Array<Uri>?) {
         val callback = fileCallback
         fileCallback = null
@@ -262,10 +302,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchPicker(params: WebChromeClient.FileChooserParams?) {
-        val intent = runCatching { params?.createIntent() }.getOrNull() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        val accept = params?.acceptTypes?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val openAny = accept.isEmpty() || accept.any { it == "*/*" || it == "*" }
+        val intent = if (openAny) {
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+        } else {
+            runCatching { params?.createIntent() }.getOrNull() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = accept.first()
+                if (accept.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, accept.toTypedArray())
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)
+            }
         }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { picker.launch(intent) }.onFailure { finishFile(null) }

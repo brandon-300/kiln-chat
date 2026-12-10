@@ -2,8 +2,30 @@ import type { ChatAttachment, ChatMessage } from "@/lib/kiln/store";
 
 export type PendingFile = ChatAttachment;
 
-const TEXT_EXT = /\.(txt|md|markdown|csv|json|xml|yaml|yml|log|html|css|js|mjs|ts|tsx|jsx|py|java|kt|c|cpp|h|rs|go|sql|toml|ini|sh|tex|svg)$/i;
+const TEXT_EXT = /\.(txt|md|markdown|csv|json|xml|yaml|yml|log|html|htm|css|js|mjs|cjs|ts|tsx|jsx|py|java|kt|c|cpp|h|rs|go|sql|toml|ini|sh|tex|svg|vue|php|rb|swift|dart|lua|env|lock)$/i;
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|heic|heif|bmp)$/i;
+const VIDEO_EXT = /\.(mp4|webm|mov|mkv|m4v|3gp)$/i;
+const ZIP_EXT = /\.zip$/i;
+const kept = new Map<string, Blob>();
+
+export function keepBlob(id: string, blob: Blob) {
+  kept.set(id, blob);
+  let total = 0;
+  for (const item of kept.values()) total += item.size;
+  for (const key of kept.keys()) {
+    if (total <= 90_000_000 || kept.size <= 1 || key === id) break;
+    total -= kept.get(key)?.size ?? 0;
+    kept.delete(key);
+  }
+}
+
+export function takeBlob(id: string): Blob | undefined {
+  return kept.get(id);
+}
+
+export function releaseBlob(id: string) {
+  kept.delete(id);
+}
 
 export async function readFiles(list: FileList | File[]): Promise<{ files: PendingFile[]; error: string }> {
   const incoming = Array.from(list).slice(0, 3);
@@ -22,23 +44,88 @@ export async function readFiles(list: FileList | File[]): Promise<{ files: Pendi
 
 async function readOne(file: File): Promise<PendingFile> {
   const name = cleanName(file);
+  if (isVideo(file, name)) return readVideo(file, name);
   if (await looksLikeImage(file)) return compressImage(file, name);
   if (file.type === "application/pdf" || name.toLowerCase().endsWith(".pdf")) {
+    const id = crypto.randomUUID();
+    keepBlob(id, file);
+    return { id, name, kind: "text", mime: "application/pdf", size: file.size, text: await pdfText(file) };
+  }
+  if (isZip(file, name) || (await looksLikeZip(file))) return readZip(file, name);
+  if (isTextFile(file, name)) return readText(file, name);
+  if (file.size <= 12_000_000) {
+    const id = crypto.randomUUID();
+    keepBlob(id, file);
     return {
-      id: crypto.randomUUID(),
+      id,
       name,
-      kind: "text",
-      mime: "application/pdf",
-      text: await pdfText(file),
+      kind: "file",
+      mime: file.type || "application/octet-stream",
+      size: file.size,
+      text: `${name} (${formatBytes(file.size)})`,
     };
   }
-  if (file.type.startsWith("text/") || file.type === "application/json" || TEXT_EXT.test(name)) {
-    if (file.size > 200_000) throw new Error("Keep text files under 200 KB.");
-    const text = (await file.text()).replace(/\u0000/g, "").trim().slice(0, 12_000);
-    if (text.length < 1) throw new Error("That file has no readable text.");
-    return { id: crypto.randomUUID(), name, kind: "text", mime: file.type || "text/plain", text };
+  throw new Error("That file is too large for this phone.");
+}
+
+function isVideo(file: File, name: string): boolean {
+  return file.type.startsWith("video/") || VIDEO_EXT.test(name);
+}
+
+function isZip(file: File, name: string): boolean {
+  return file.type === "application/zip" || file.type === "application/x-zip-compressed" || ZIP_EXT.test(name);
+}
+
+async function looksLikeZip(file: File): Promise<boolean> {
+  if (file.type && file.type !== "application/octet-stream" && !file.type.includes("zip")) return false;
+  const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  return head.length >= 4 && head[0] === 0x50 && head[1] === 0x4b && (head[2] === 3 || head[2] === 5 || head[2] === 7);
+}
+
+function isTextFile(file: File, name: string): boolean {
+  return file.type.startsWith("text/") || file.type === "application/json" || file.type === "application/javascript" || TEXT_EXT.test(name);
+}
+
+async function readText(file: File, name: string): Promise<PendingFile> {
+  if (file.size > 2_000_000) throw new Error("Keep text files under 2 MB.");
+  const id = crypto.randomUUID();
+  keepBlob(id, file);
+  const raw = (await file.text()).replace(/\u0000/g, "").trim();
+  if (raw.length < 1) throw new Error("That file has no readable text.");
+  const note = raw.length > 48_000 ? "\n\n[The rest of this file stays on the phone.]" : "";
+  return { id, name, kind: "text", mime: file.type || "text/plain", size: file.size, text: raw.slice(0, 48_000) + note };
+}
+
+async function readVideo(file: File, name: string): Promise<PendingFile> {
+  if (file.size > 80_000_000) throw new Error("Keep videos under 80 MB.");
+  const id = crypto.randomUUID();
+  keepBlob(id, file);
+  let image = "";
+  try {
+    image = await videoPoster(file);
+  } catch {
+    image = "";
   }
-  throw new Error("Send a photo or a text file.");
+  return { id, name, kind: "video", mime: file.type || "video/mp4", size: file.size, image };
+}
+
+async function readZip(file: File, name: string): Promise<PendingFile> {
+  if (file.size > 12_000_000) throw new Error("Keep zip files under 12 MB.");
+  const id = crypto.randomUUID();
+  keepBlob(id, file);
+  let text = `${name} (${formatBytes(file.size)})`;
+  try {
+    text = await zipText(file);
+  } catch {
+    text = `${name} (${formatBytes(file.size)})`;
+  }
+  return { id, name, kind: "file", mime: "application/zip", size: file.size, text };
+}
+
+function formatBytes(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.max(1, Math.round(size / 1024))} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function cleanName(file: File): string {
@@ -170,6 +257,14 @@ export function turnsFromMessages(messages: ChatMessage[]) {
         blocks.push(`[${file.name}]\n${file.text}`);
         continue;
       }
+      if (file.kind === "video") {
+        blocks.push(`[Video: ${file.name}${file.size ? `, ${formatBytes(file.size)}` : ""}. The video stays on the phone and is not uploaded.]`);
+        continue;
+      }
+      if (file.kind === "file") {
+        blocks.push(file.text ? `[${file.name}]\n${file.text}` : `[File: ${file.name}]`);
+        continue;
+      }
       if (file.kind !== "image") continue;
       const data = keep.has(message.id) ? imagePayload(file.image) : "";
       if (data) images.push({ mime: "image/jpeg", data });
@@ -187,6 +282,127 @@ function imagePayload(value: string | undefined): string {
   const comma = value.indexOf(",");
   if (comma < 0) return "";
   return value.slice(comma + 1).replace(/\s/g, "");
+}
+
+function videoPoster(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    let settled = false;
+    const timer = window.setTimeout(() => finish(new Error("Couldn't read that video.")), 2500);
+    const finish = (error?: Error, value?: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      video.src = "";
+      if (error || !value) reject(error ?? new Error("Couldn't read that video."));
+      else resolve(value);
+    };
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.onerror = () => finish(new Error("Couldn't read that video."));
+    video.onloadeddata = () => {
+      video.currentTime = Math.min(0.2, (video.duration || 1) / 2);
+    };
+    video.onseeked = () => {
+      try {
+        const scale = Math.min(1, 480 / Math.max(video.videoWidth, 1));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round((video.videoHeight || 1) * scale));
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (!ctx) {
+          finish(new Error("Couldn't read that video."));
+          return;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(async (blob) => {
+          if (!blob) {
+            finish(new Error("Couldn't read that video."));
+            return;
+          }
+          try {
+            finish(undefined, await blobToDataUrl(blob));
+          } catch (error) {
+            finish(error instanceof Error ? error : new Error("Couldn't read that video."));
+          }
+        }, "image/jpeg", 0.7);
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error("Couldn't read that video."));
+      }
+    };
+    video.src = url;
+  });
+}
+
+async function zipText(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const entries = zipEntries(bytes);
+  const lines = [`${file.name || "Archive"} (${formatBytes(file.size)})`, ...entries.map((entry) => `- ${entry.name} (${formatBytes(entry.size)})`)];
+  let body = lines.join("\n");
+  for (const entry of entries) {
+    if (body.length >= 12_000) break;
+    if (!TEXT_EXT.test(entry.name) || entry.size > 80_000 || entry.data.length > 80_000) continue;
+    let text = "";
+    try {
+      text = entry.method === 0 ? new TextDecoder().decode(entry.data) : await inflateRaw(entry.data);
+    } catch {
+      text = "";
+    }
+    const clean = text.replace(/\u0000/g, "").trim();
+    if (!clean) continue;
+    body += `\n\n[${entry.name}]\n${clean.slice(0, 4_000)}`;
+  }
+  return body.slice(0, 12_000);
+}
+
+function zipEntries(bytes: Uint8Array): { name: string; size: number; method: number; data: Uint8Array }[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocd = -1;
+  const start = Math.max(0, bytes.length - 66_000);
+  for (let index = bytes.length - 22; index >= start; index -= 1) {
+    if (view.getUint32(index, true) === 0x06054b50) {
+      eocd = index;
+      break;
+    }
+  }
+  if (eocd < 0) return [];
+  const count = view.getUint16(eocd + 10, true);
+  let cursor = view.getUint32(eocd + 16, true);
+  const found: { name: string; size: number; method: number; data: Uint8Array }[] = [];
+  for (let index = 0; index < count && index < 40 && cursor + 46 <= bytes.length; index += 1) {
+    if (view.getUint32(cursor, true) !== 0x02014b50) break;
+    const method = view.getUint16(cursor + 10, true);
+    const size = view.getUint32(cursor + 24, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const local = view.getUint32(cursor + 42, true);
+    const name = new TextDecoder().decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+    cursor += 46 + nameLen + extraLen + commentLen;
+    if (!name || name.endsWith("/")) continue;
+    if (local + 30 > bytes.length || view.getUint32(local, true) !== 0x04034b50) {
+      found.push({ name, size, method, data: new Uint8Array() });
+      continue;
+    }
+    const localName = view.getUint16(local + 26, true);
+    const localExtra = view.getUint16(local + 28, true);
+    const dataStart = local + 30 + localName + localExtra;
+    const comp = view.getUint32(local + 18, true);
+    const data = dataStart + comp <= bytes.length ? bytes.subarray(dataStart, dataStart + comp) : new Uint8Array();
+    found.push({ name, size, method, data });
+  }
+  return found;
+}
+
+async function inflateRaw(bytes: Uint8Array): Promise<string> {
+  if (typeof DecompressionStream === "undefined") return "";
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return await new Response(stream).text();
 }
 
 async function pdfText(file: File): Promise<string> {

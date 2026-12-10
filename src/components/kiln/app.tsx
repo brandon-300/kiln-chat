@@ -3,16 +3,19 @@ import {
   Camera,
   Check,
   Copy,
+  Download,
   FileText,
   Image as ImageIcon,
   Menu,
   Mic,
   Moon,
+  Play,
   Plus,
   RotateCcw,
   Search,
   Send,
   Settings,
+  Share2,
   Square,
   Sun,
   Trash2,
@@ -37,7 +40,7 @@ import {
   type ProviderId,
 } from "@/lib/kiln/catalog";
 import { pickRecorderMime, postChat, speakText, stopSpeech, testKey, transcribeBlob } from "@/lib/kiln/client";
-import { readFiles, turnsFromMessages } from "@/lib/kiln/files";
+import { readFiles, releaseBlob, takeBlob, turnsFromMessages } from "@/lib/kiln/files";
 import { Markdown } from "@/lib/kiln/markdown";
 import {
   applyTheme,
@@ -187,6 +190,7 @@ export function KilnApp() {
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
   const [keyNote, setKeyNote] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [files, setFiles] = useState<DraftFile[]>([]);
+  const [viewing, setViewing] = useState<ChatAttachment | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
 
   const threadRef = useRef<HTMLDivElement>(null);
@@ -237,6 +241,10 @@ export function KilnApp() {
   useEffect(() => {
     const view = window as Window & { __kilnBack?: () => boolean };
     view.__kilnBack = () => {
+      if (viewing) {
+        setViewing(null);
+        return true;
+      }
       if (confirmDelete) {
         setConfirmDelete(null);
         return true;
@@ -271,7 +279,7 @@ export function KilnApp() {
     return () => {
       delete view.__kilnBack;
     };
-  }, [attachOpen, chatsOpen, confirmDelete, modelsOpen, setActive, settingsOpen]);
+  }, [attachOpen, chatsOpen, confirmDelete, modelsOpen, setActive, settingsOpen, viewing]);
 
   useEffect(() => {
     if (!attachOpen) return;
@@ -395,7 +403,7 @@ export function KilnApp() {
       content: clean,
       createdAt: Date.now(),
       attachments: attached.length
-        ? attached.map(({ id, name, kind, mime, image, text: body }) => ({ id, name, kind, mime, image, text: body }))
+        ? attached.map(({ id, name, kind, mime, image, text: body, size }) => ({ id, name, kind, mime, image, text: body, size }))
         : undefined,
     };
     const asst: ChatMessage = {
@@ -534,6 +542,7 @@ export function KilnApp() {
     setFiles((current) => {
       const found = current.find((item) => item.id === id);
       if (found?.preview) URL.revokeObjectURL(found.preview);
+      releaseBlob(id);
       return current.filter((item) => item.id !== id);
     });
   }
@@ -550,16 +559,13 @@ export function KilnApp() {
     else setBanner("");
     const placeholders: DraftFile[] = batch.map((file) => {
       const raw = file.name?.trim() || "";
-      const imageish =
-        file.type.startsWith("image/") ||
-        /\.(jpe?g|png|webp|gif|heic|heif|bmp)$/i.test(raw) ||
-        !file.type ||
-        file.type === "application/octet-stream";
-      const named = raw || (imageish ? "Photo" : "File");
+      const video = file.type.startsWith("video/") || /\.(mp4|webm|mov|mkv|m4v|3gp)$/i.test(raw);
+      const imageish = !video && (file.type.startsWith("image/") || /\.(jpe?g|png|webp|gif|heic|heif|bmp)$/i.test(raw));
+      const named = raw || (video ? "Video" : imageish ? "Photo" : "File");
       return {
         id: crypto.randomUUID(),
         name: named,
-        kind: imageish ? "image" : "text",
+        kind: video ? "video" : imageish ? "image" : "text",
         mime: file.type || "application/octet-stream",
         preview: imageish ? URL.createObjectURL(file) : undefined,
         status: "reading" as const,
@@ -573,7 +579,13 @@ export function KilnApp() {
         const result = await readFiles([file]);
         const ready = result.files[0];
         if (!ready) throw new Error(result.error || "Couldn't read that file.");
-        setFiles((current) => current.map((item) => (item.id === holder.id ? { ...ready, id: holder.id, status: "ready" } : item)));
+        setFiles((current) => {
+          if (!current.some((item) => item.id === holder.id)) {
+            releaseBlob(ready.id);
+            return current;
+          }
+          return current.map((item) => (item.id === holder.id ? { ...ready, status: "ready" } : item));
+        });
         if (holder.preview) {
           const preview = holder.preview;
           requestAnimationFrame(() => URL.revokeObjectURL(preview));
@@ -745,6 +757,7 @@ export function KilnApp() {
                   void playVoice(message.id, message.content);
                 }}
                 onRetry={() => void regenerate()}
+                onOpen={setViewing}
               />
             ))}
           </div>
@@ -767,7 +780,7 @@ export function KilnApp() {
           {files.length ? (
             <div className="attach-row">
               {files.map((file) => (
-                <DraftChip key={file.id} file={file} onRemove={() => dropFile(file.id)} />
+                <DraftChip key={file.id} file={file} onRemove={() => dropFile(file.id)} onOpen={setViewing} />
               ))}
             </div>
           ) : null}
@@ -844,15 +857,8 @@ export function KilnApp() {
             </button>
           </form>
           <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="sr-only" onChange={(event) => void onPicked(event)} />
-          <input ref={galleryRef} type="file" accept="image/*" multiple className="sr-only" onChange={(event) => void onPicked(event)} />
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/*,text/plain,text/markdown,text/csv,application/json,application/pdf,.txt,.md,.csv,.json,.pdf,.log,.yaml,.yml"
-            multiple
-            className="sr-only"
-            onChange={(event) => void onPicked(event)}
-          />
+          <input ref={galleryRef} type="file" accept="image/*,video/*" multiple className="sr-only" onChange={(event) => void onPicked(event)} />
+          <input ref={fileRef} type="file" accept="*/*" multiple className="sr-only" onChange={(event) => void onPicked(event)} />
         </div>
       </div>
 
@@ -1117,6 +1123,7 @@ export function KilnApp() {
           </section>
         </div>
       </Sheet>
+      {viewing ? <FileView file={viewing} onClose={() => setViewing(null)} onError={setBanner} /> : null}
     </main>
   );
 }
@@ -1331,18 +1338,20 @@ function Select({
   );
 }
 
-function DraftChip({ file, onRemove }: { file: DraftFile; onRemove: () => void }) {
+function DraftChip({ file, onRemove, onOpen }: { file: DraftFile; onRemove: () => void; onOpen: (file: ChatAttachment) => void }) {
   const [broken, setBroken] = useState(false);
   const src = broken ? undefined : file.image || file.preview;
   return (
     <div className={`attach-chip${file.status === "reading" ? " is-reading" : ""}`}>
-      {src ? <img src={src} alt="" onError={() => setBroken(true)} /> : (
-        <span className="attach-glyph" aria-hidden="true">
-          <FileText className="size-5" />
-        </span>
-      )}
-      <span className="attach-name">{file.name}</span>
-      <button type="button" aria-label={`Remove ${file.name}`} onClick={onRemove}>
+      <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => file.status === "ready" && onOpen(file)} disabled={file.status !== "ready"}>
+        {src ? <img src={src} alt="" onError={() => setBroken(true)} /> : (
+          <span className="attach-glyph" aria-hidden="true">
+            {file.kind === "video" ? <Play className="size-5" /> : <FileText className="size-5" />}
+          </span>
+        )}
+        <span className="attach-name">{file.name}</span>
+      </button>
+      <button type="button" className="attach-x" aria-label={`Remove ${file.name}`} onClick={onRemove}>
         <X className="size-3" />
       </button>
     </div>
@@ -1357,6 +1366,7 @@ function MessageRow({
   onCopy,
   onSpeak,
   onRetry,
+  onOpen,
 }: {
   message: ChatMessage;
   isLast: boolean;
@@ -1365,6 +1375,7 @@ function MessageRow({
   onCopy: () => void;
   onSpeak: () => void;
   onRetry: () => void;
+  onOpen: (file: ChatAttachment) => void;
 }) {
   const mine = message.role === "user";
   const attachments = message.attachments ?? [];
@@ -1374,7 +1385,7 @@ function MessageRow({
         {attachments.length ? (
           <div className={message.content ? "mb-2 flex flex-col gap-2" : "flex flex-col gap-2"}>
             {attachments.map((file) => (
-              <AttachmentView key={file.id} file={file} mine={mine} />
+              <AttachmentView key={file.id} file={file} mine={mine} onOpen={() => onOpen(file)} />
             ))}
           </div>
         ) : null}
@@ -1410,8 +1421,123 @@ function MessageRow({
   );
 }
 
-function AttachmentView({ file, mine }: { file: ChatAttachment; mine: boolean }) {
-  const image = file.kind === "image" && file.image?.startsWith("data:image/") ? file.image : "";
-  if (image) return <img src={image} alt={file.name} className="max-h-44 w-full rounded-xl object-cover" />;
-  return <span className={`block truncate rounded-lg px-2 py-1 text-xs ${mine ? "bg-black/10" : "bg-surface-2 text-muted"}`}>{file.name}</span>;
+function AttachmentView({ file, mine, onOpen }: { file: ChatAttachment; mine: boolean; onOpen: () => void }) {
+  const image = file.image?.startsWith("data:image/") ? file.image : "";
+  return (
+    <button type="button" className="block w-full text-left" onClick={onOpen} aria-label={`Open ${file.name}`}>
+      {image ? <img src={image} alt="" className="max-h-44 w-full rounded-xl object-cover" /> : null}
+      <span className={`mt-1 flex items-center gap-2 truncate rounded-lg px-2 py-1 text-xs ${mine ? "bg-black/10" : "bg-surface-2 text-muted"}`}>
+        {file.kind === "video" ? <Play className="size-3.5 shrink-0" /> : file.kind === "image" ? null : <FileText className="size-3.5 shrink-0" />}
+        <span className="truncate">{file.name}</span>
+      </span>
+    </button>
+  );
+}
+
+function FileView({ file, onClose, onError }: { file: ChatAttachment; onClose: () => void; onError: (message: string) => void }) {
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState<"save" | "share" | null>(null);
+  useEffect(() => {
+    const blob = takeBlob(file.id);
+    if (!blob || (file.kind !== "video" && file.kind !== "image")) return;
+    const next = URL.createObjectURL(blob);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file]);
+  async function handoff(mode: "save" | "share") {
+    const blob = takeBlob(file.id) || storedBlob(file);
+    if (!blob) {
+      onError("That file is no longer on this phone. Attach it again.");
+      return;
+    }
+    setBusy(mode);
+    try {
+      const native = (window as Window & { KilnNative?: { shareStart?: (id: string, name: string, mime: string, mode: string) => void; shareChunk?: (id: string, b64: string) => void; shareFinish?: (id: string) => void } }).KilnNative;
+      if (native?.shareStart && native.shareChunk && native.shareFinish) {
+        native.shareStart(file.id, file.name, blob.type || file.mime || "application/octet-stream", mode);
+        const step = 180 * 1024;
+        for (let offset = 0; offset < blob.size; offset += step) {
+          native.shareChunk(file.id, await sliceBase64(blob.slice(offset, offset + step)));
+        }
+        native.shareFinish(file.id);
+        return;
+      }
+      if (mode === "share" && navigator.share) {
+        const item = new File([blob], file.name, { type: blob.type || file.mime || "application/octet-stream" });
+        await navigator.share({ files: [item], title: file.name });
+        return;
+      }
+      const link = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = link;
+      anchor.download = file.name;
+      anchor.click();
+      URL.revokeObjectURL(link);
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") return;
+      onError(error instanceof Error ? error.message : "Couldn't share that file.");
+    } finally {
+      setBusy(null);
+    }
+  }
+  const picture = file.kind === "image" && file.image?.startsWith("data:image/") ? file.image : "";
+  return (
+    <div className="file-view" role="dialog" aria-modal="true" aria-label={file.name}>
+      <div className="flex h-14 shrink-0 items-center gap-2 px-2 pt-[env(safe-area-inset-top)]">
+        <button type="button" className="icon-btn text-white" aria-label="Close" onClick={onClose}>
+          <X className="size-5" />
+        </button>
+        <p className="min-w-0 flex-1 truncate text-sm">{file.name}</p>
+      </div>
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto px-4">
+        {file.kind === "video" ? (
+          url ? <video src={url} controls playsInline className="max-h-full max-w-full" /> : picture ? <img src={picture} alt="" className="max-h-full max-w-full object-contain" /> : <p className="text-sm text-white/70">This video is no longer on the phone.</p>
+        ) : picture ? (
+          <img src={url || picture} alt="" className="max-h-full max-w-full object-contain" />
+        ) : (
+          <pre className="max-h-full w-full overflow-auto whitespace-pre-wrap text-left text-sm leading-relaxed">{file.text || file.name}</pre>
+        )}
+      </div>
+      <div className="file-actions">
+        <button type="button" onClick={() => void handoff("save")} disabled={busy !== null}>
+          <Download className="size-5" />
+          {busy === "save" ? "Saving…" : "Download"}
+        </button>
+        <button type="button" onClick={() => void handoff("share")} disabled={busy !== null}>
+          <Share2 className="size-5" />
+          {busy === "share" ? "Sharing…" : "Share"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function storedBlob(file: ChatAttachment): Blob | null {
+  if (file.kind === "image" && file.image?.startsWith("data:")) return dataBlob(file.image);
+  if (file.text && (file.kind === "text" || file.kind === "file")) return new Blob([file.text], { type: file.mime || "text/plain" });
+  return null;
+}
+
+function dataBlob(value: string): Blob | null {
+  const comma = value.indexOf(",");
+  if (comma < 0) return null;
+  const mime = value.slice(5, value.indexOf(";")) || "application/octet-stream";
+  const binary = atob(value.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return new Blob([bytes], { type: mime });
+}
+
+function sliceBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const value = typeof reader.result === "string" ? reader.result : "";
+      const comma = value.indexOf(",");
+      if (comma < 0) reject(new Error("Couldn't read that file."));
+      else resolve(value.slice(comma + 1));
+    };
+    reader.onerror = () => reject(new Error("Couldn't read that file."));
+    reader.readAsDataURL(blob);
+  });
 }

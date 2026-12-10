@@ -7,10 +7,11 @@ export type ThemeMode = "light" | "dark" | "system";
 export type ChatAttachment = {
   id: string;
   name: string;
-  kind: "image" | "text";
+  kind: "image" | "text" | "video" | "file";
   mime: string;
   image?: string;
   text?: string;
+  size?: number;
 };
 
 export type ChatMessage = {
