@@ -32,6 +32,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import java.io.File
+import java.security.MessageDigest
 
 class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
@@ -77,6 +78,11 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!trusted()) {
+            finish()
+            return
+        }
+        WebView.setWebContentsDebuggingEnabled(false)
         val loader = WebViewAssetLoader.Builder()
             .setDomain("appassets.androidplatform.net")
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -186,9 +192,9 @@ class MainActivity : ComponentActivity() {
         })
         if (savedInstanceState == null) {
             val prefs = getPreferences(MODE_PRIVATE)
-            if (prefs.getInt("shell", 0) != 9) {
+            if (prefs.getInt("shell", 0) != 10) {
                 webView.clearCache(true)
-                prefs.edit().putInt("shell", 9).apply()
+                prefs.edit().putInt("shell", 10).apply()
             }
             webView.loadUrl("https://appassets.androidplatform.net/")
         } else {
@@ -340,5 +346,37 @@ class MainActivity : ComponentActivity() {
         val file = File(dir, "shot-${System.currentTimeMillis()}.jpg")
         file.createNewFile()
         return FileProvider.getUriForFile(this, "$packageName.files", file)
+    }
+
+    private fun trusted(): Boolean {
+        return runCatching {
+            val expected = unveil(PIN).toByteArray(Charsets.UTF_8)
+            val digest = MessageDigest.getInstance("SHA-256")
+            signatures().any { sign ->
+                val got = digest.digest(sign.toByteArray()).joinToString("") { byte ->
+                    "%02x".format(byte.toInt() and 0xff)
+                }.toByteArray(Charsets.UTF_8)
+                MessageDigest.isEqual(got, expected)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun signatures(): List<android.content.pm.Signature> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signing = info.signingInfo ?: return emptyList()
+            val found = ArrayList<android.content.pm.Signature>()
+            signing.apkContentsSigners?.let { found.addAll(it) }
+            signing.signingCertificateHistory?.let { found.addAll(it) }
+            return found
+        }
+        @Suppress("DEPRECATION")
+        val info = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+        @Suppress("DEPRECATION")
+        return info.signatures?.toList() ?: emptyList()
+    }
+
+    companion object {
+        private const val PIN = "k5LGlJTBlJOXwMSWlJOWncDAkpDAw8bAkpeWw5OWnZGWnJDAwMCQx5SWx8DEnZzHl5zDw8PBlZLGxMTBkZSWlw=="
     }
 }

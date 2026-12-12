@@ -11,8 +11,8 @@ android {
         applicationId = "app.kiln.chat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.1.4"
+        versionCode = 10
+        versionName = "1.1.5"
     }
 
     signingConfigs {
@@ -26,7 +26,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("kiln")
         }
     }

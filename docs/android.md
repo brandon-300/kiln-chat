@@ -6,7 +6,7 @@ The bridge only sends HTTPS requests, refuses private network addresses, and sto
 
 ## Install
 
-1. Download [Kiln.apk](https://github.com/brandon-300/kiln-chat/releases/download/v1.1.4/Kiln.apk).
+1. Download [Kiln.apk](https://github.com/brandon-300/kiln-chat/releases/download/v1.1.5/Kiln.apk).
 2. Open the file in the Files or Downloads app.
 3. If Android asks, allow this install. Install over the existing Kiln app. The build is signed so the phone can update it later with the same signature.
 4. Open Kiln. Paste a key, tap Test key, and it is saved only if the check succeeds. Keys stay on the phone. RapidAPI.com and Apify.com have their own sections and use the same check.
@@ -20,3 +20,5 @@ The plus button attaches a photo, a video, a zip, or a text file such as HTML or
 Back closes the open menu or returns from a conversation to the start screen. On the start screen, press back again to leave Kiln. The keyboard closes first if it is open.
 
 Keys and chats are stored in the app's private storage. Uninstalling Kiln deletes them.
+
+The release build is obfuscated. The phone code is renamed and shrunk, and the chat script shipped inside the app hides its text. That does not change how Kiln works. A copy of the APK signed with a different key will not open.
