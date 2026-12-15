@@ -1,23 +1,48 @@
 package app.kiln.chat
 
+import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Environment
+import android.os.Looper
+import android.os.StatFs
+import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.core.content.ContextCompat
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class KilnBridge(private val webView: WebView) {
     var onFile: ((mode: String, file: File, mime: String, name: String) -> Unit)? = null
+    var onPermit: ((Array<String>, (Boolean) -> Unit) -> Unit)? = null
+    var onCapture: ((id: String, camera: Boolean) -> Unit)? = null
+    var onLocation: ((id: String, precise: Boolean) -> Unit)? = null
     private val calls = ConcurrentHashMap<String, okhttp3.Call>()
     private val shares = ConcurrentHashMap<String, ShareWrite>()
     private val pool: ExecutorService = Executors.newFixedThreadPool(2)
@@ -78,6 +103,269 @@ class KilnBridge(private val webView: WebView) {
         val write = shares.remove(id) ?: return
         runCatching { write.stream.close() }
         webView.post { onFile?.invoke(write.mode, write.file, write.mime, write.name) }
+    }
+
+    @JavascriptInterface
+    fun tool(id: String, name: String, argsJson: String) {
+        if (!ID.matches(id)) return
+        if (name.length > 40 || argsJson.length > 2000) {
+            reply(id, fail("That request is not valid."))
+            return
+        }
+        val args = runCatching { JSONObject(argsJson.ifBlank { "{}" }) }.getOrElse {
+            reply(id, fail("That request is not valid."))
+            return
+        }
+        when (name) {
+            "get_device_info" -> {
+                if (!plain(args)) reply(id, fail("That request was rejected."))
+                else pool.execute { reply(id, deviceInfo()) }
+            }
+            "get_clipboard" -> webView.post {
+                if (!plain(args)) reply(id, fail("That request was rejected."))
+                else reply(id, clipboard())
+            }
+            "list_files" -> listFiles(id, args)
+            "get_location" -> webView.post {
+                if (!only(args, setOf("accuracy")) || dirty(args)) reply(id, fail("That request was rejected."))
+                else onLocation?.invoke(id, args.optString("accuracy") == "precise") ?: reply(id, fail("Location is not available."))
+            }
+            "pick_image" -> webView.post {
+                if (!plain(args)) reply(id, fail("That request was rejected."))
+                else onCapture?.invoke(id, false) ?: reply(id, fail("The photo picker is not available."))
+            }
+            "take_photo" -> webView.post {
+                if (!plain(args)) reply(id, fail("That request was rejected."))
+                else onCapture?.invoke(id, true) ?: reply(id, fail("The camera is not available."))
+            }
+            else -> reply(id, fail("That tool is not available."))
+        }
+    }
+
+    fun replyTool(id: String, json: String) = reply(id, json)
+
+    fun replyError(id: String, message: String) = reply(id, fail(message))
+
+    fun readImage(id: String, uri: Uri) {
+        pool.execute {
+            reply(id, runCatching { jpegJson(uri) }.getOrElse { fail("Couldn't read that photo.") })
+        }
+    }
+
+    fun locate(id: String, precise: Boolean) {
+        pool.execute {
+            reply(id, runCatching { placeNow(precise) }.getOrElse { fail("Couldn't read the location.") })
+        }
+    }
+
+    private fun reply(id: String, json: String) {
+        if (!ID.matches(id)) return
+        val body = if (json.length > 360_000) fail("That result is too large for this phone.") else json
+        val encoded = Base64.encodeToString(body.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        webView.post {
+            runCatching { webView.evaluateJavascript("window.__kilnTool&&window.__kilnTool(${js(id)},${js(encoded)})", null) }
+        }
+    }
+
+    private fun fail(message: String): String {
+        return JSONObject().put("ok", false).put("error", message.take(180)).toString()
+    }
+
+    private fun plain(args: JSONObject): Boolean = args.length() == 0 && !dirty(args)
+
+    private fun only(args: JSONObject, allowed: Set<String>): Boolean {
+        val keys = args.keys()
+        while (keys.hasNext()) if (keys.next() !in allowed) return false
+        return true
+    }
+
+    private fun dirty(args: JSONObject): Boolean {
+        val raw = args.toString()
+        return raw.contains("..") || raw.contains("content:") || raw.contains("file:") || raw.contains("/data/") || raw.contains("sms:")
+    }
+
+    private fun deviceInfo(): String {
+        val ctx = webView.context
+        val battery = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val percent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val stat = StatFs(Environment.getDataDirectory().path)
+        val info = JSONObject()
+            .put("ok", true)
+            .put("model", "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(60))
+            .put("android", Build.VERSION.RELEASE.take(16))
+            .put("sdk", Build.VERSION.SDK_INT)
+            .put("freeBytes", stat.availableBytes.coerceAtLeast(0))
+        if (percent in 0..100) info.put("battery", percent)
+        return info.toString()
+    }
+
+    private fun clipboard(): String {
+        val manager = webView.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = runCatching { manager.primaryClip }.getOrNull()
+        val text = if (clip == null || clip.itemCount == 0) "" else clip.getItemAt(0).text?.toString().orEmpty()
+        val info = JSONObject().put("ok", true).put("text", text.take(4000))
+        if (text.length > 4000) info.put("truncated", true)
+        if (text.isEmpty()) info.put("note", "Clipboard has no plain text.")
+        return info.toString()
+    }
+
+    private fun listFiles(id: String, args: JSONObject) {
+        val folder = args.optString("folder", "both")
+        if (!only(args, setOf("folder")) || dirty(args) || (folder != "downloads" && folder != "documents" && folder != "both")) {
+            reply(id, fail("That folder is not available."))
+            return
+        }
+        if (Build.VERSION.SDK_INT <= 32) {
+            webView.post {
+                onPermit?.invoke(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)) { granted ->
+                    if (!granted) reply(id, fail("Storage permission was denied."))
+                    else pool.execute { reply(id, runCatching { queryFiles(folder) }.getOrElse { fail("Couldn't list those files.") }) }
+                } ?: reply(id, fail("Storage is not available."))
+            }
+            return
+        }
+        pool.execute { reply(id, runCatching { queryFiles(folder) }.getOrElse { fail("Couldn't list those files.") }) }
+    }
+
+    private fun queryFiles(folder: String): String {
+        val items = JSONArray()
+        val resolver = webView.context.contentResolver
+        if (folder == "downloads" || folder == "both") runCatching { readRows(resolver, downloadUri(), null, null, items) }
+        if ((folder == "documents" || folder == "both") && items.length() < 50) runCatching { readRows(resolver, documentUri(), documentSelection(), documentArgs(), items) }
+        val info = JSONObject().put("ok", true).put("folder", folder).put("files", items)
+        if (items.length() == 0) info.put("note", "No files were shared from that folder.")
+        return info.toString()
+    }
+
+    private fun downloadUri(): Uri {
+        return if (Build.VERSION.SDK_INT >= 29) MediaStore.Downloads.EXTERNAL_CONTENT_URI else MediaStore.Files.getContentUri("external")
+    }
+
+    private fun documentUri(): Uri = MediaStore.Files.getContentUri(if (Build.VERSION.SDK_INT >= 29) MediaStore.VOLUME_EXTERNAL else "external")
+
+    private fun documentSelection(): String {
+        return if (Build.VERSION.SDK_INT >= 29) "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?" else "${MediaStore.MediaColumns.DATA} LIKE ?"
+    }
+
+    private fun documentArgs(): Array<String> = arrayOf(if (Build.VERSION.SDK_INT >= 29) "Documents/%" else "%/Documents/%")
+
+    private fun readRows(resolver: android.content.ContentResolver, uri: Uri, selection: String?, selectionArgs: Array<String>?, items: JSONArray) {
+        val columns = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.MIME_TYPE)
+        val order = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        val query = if (Build.VERSION.SDK_INT < 29 && uri == MediaStore.Files.getContentUri("external") && selection == null) {
+            resolver.query(uri, columns, "${MediaStore.MediaColumns.DATA} LIKE ?", arrayOf("%/Download/%"), order)
+        } else {
+            resolver.query(uri, columns, selection, selectionArgs, order)
+        }
+        query?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            val sizeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+            val mimeIndex = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+            while (cursor.moveToNext() && items.length() < 50) {
+                val name = if (nameIndex >= 0) cursor.getString(nameIndex) else null
+                if (name.isNullOrBlank() || name.contains('/') || name.contains('\\') || name.contains("..")) continue
+                items.put(
+                    JSONObject()
+                        .put("name", name.replace("\n", " ").take(80))
+                        .put("size", if (sizeIndex >= 0) cursor.getLong(sizeIndex).coerceAtLeast(0) else 0)
+                        .put("mime", ((if (mimeIndex >= 0) cursor.getString(mimeIndex) else null) ?: "application/octet-stream").take(80)),
+                )
+            }
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun placeNow(precise: Boolean): String {
+        val ctx = webView.context
+        val fine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (precise && !fine) return fail("Precise location was denied.")
+        if (!fine && !coarse) return fail("Location permission was denied.")
+        val manager = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val provider = if (precise) {
+            if (!manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) return fail("Precise location is turned off.")
+            LocationManager.GPS_PROVIDER
+        } else if (manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            LocationManager.NETWORK_PROVIDER
+        } else if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            LocationManager.GPS_PROVIDER
+        } else {
+            return fail("Location is turned off.")
+        }
+        val current = awaitFix(manager, provider) ?: manager.getLastKnownLocation(provider) ?: return fail("Couldn't read the location.")
+        val exact = precise && fine
+        val lat = if (exact) roundTo(current.latitude, 6) else roundTo(current.latitude, 2)
+        val lon = if (exact) roundTo(current.longitude, 6) else roundTo(current.longitude, 2)
+        return JSONObject()
+            .put("ok", true)
+            .put("accuracy", if (exact) "precise" else "approximate")
+            .put("lat", lat)
+            .put("lon", lon)
+            .put("meters", current.accuracy.toInt().coerceAtLeast(0))
+            .toString()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun awaitFix(manager: LocationManager, provider: String): Location? {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val gate = CountDownLatch(1)
+            var found: Location? = null
+            val signal = CancellationSignal()
+            runCatching {
+                manager.getCurrentLocation(provider, signal, { command -> webView.post(command) }) { place ->
+                    found = place
+                    gate.countDown()
+                }
+            }.onFailure { gate.countDown() }
+            gate.await(8, TimeUnit.SECONDS)
+            signal.cancel()
+            return found
+        }
+        val gate = CountDownLatch(1)
+        var found: Location? = null
+        val listener = object : LocationListener {
+            override fun onLocationChanged(place: Location) {
+                found = place
+                gate.countDown()
+            }
+        }
+        runCatching { manager.requestSingleUpdate(provider, listener, Looper.getMainLooper()) }.onFailure { return null }
+        gate.await(8, TimeUnit.SECONDS)
+        runCatching { manager.removeUpdates(listener) }
+        return found
+    }
+
+    private fun roundTo(value: Double, places: Int): Double {
+        val scale = Math.pow(10.0, places.toDouble())
+        return Math.round(value * scale) / scale
+    }
+
+    private fun jpegJson(uri: Uri): String {
+        val resolver = webView.context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return fail("Couldn't read that photo.")
+        var sample = 1
+        val edge = maxOf(bounds.outWidth, bounds.outHeight)
+        while (edge / sample > 1024) sample *= 2
+        val bitmap = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: return fail("Couldn't read that photo.")
+        try {
+            var quality = 72
+            var bytes: ByteArray
+            do {
+                val stream = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+                bytes = stream.toByteArray()
+                quality -= 10
+            } while (bytes.size > 120_000 && quality >= 42)
+            if (bytes.size > 150_000) return fail("That photo is too large for this phone.")
+            val data = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            return JSONObject().put("ok", true).put("mime", "image/jpeg").put("data", data).toString()
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     @JavascriptInterface

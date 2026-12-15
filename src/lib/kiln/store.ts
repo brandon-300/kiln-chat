@@ -52,6 +52,8 @@ export type VoiceSettings = {
   groqSttModel: string;
 };
 
+export type ToolLog = { at: number; name: string; decision: "allow" | "deny" | "error" };
+
 type KilnState = {
   chats: Chat[];
   activeId: string | null;
@@ -62,6 +64,8 @@ type KilnState = {
   systemPrompt: string;
   temperature: number;
   voice: VoiceSettings;
+  toolsOn: boolean;
+  toolLog: ToolLog[];
   hydrated: boolean;
   setTheme: (theme: ThemeMode) => void;
   setSelection: (selection: Selection) => void;
@@ -71,6 +75,8 @@ type KilnState = {
   setSystemPrompt: (value: string) => void;
   setTemperature: (value: number) => void;
   setVoice: (patch: Partial<VoiceSettings>) => void;
+  setToolsOn: (toolsOn: boolean) => void;
+  pushToolLog: (entry: ToolLog) => void;
   startChat: () => string;
   setActive: (id: string | null) => void;
   deleteChat: (id: string) => void;
@@ -191,6 +197,8 @@ export const useKiln = create<KilnState>()(
       systemPrompt: DEFAULT_PROMPT,
       temperature: 0.7,
       voice: DEFAULT_VOICE,
+      toolsOn: true,
+      toolLog: [],
       hydrated: false,
       setTheme: (theme) => {
         applyTheme(theme);
@@ -209,6 +217,8 @@ export const useKiln = create<KilnState>()(
       setSystemPrompt: (systemPrompt) => set({ systemPrompt }),
       setTemperature: (temperature) => set({ temperature }),
       setVoice: (patch) => set((s) => ({ voice: { ...s.voice, ...patch } })),
+      setToolsOn: (toolsOn) => set({ toolsOn }),
+      pushToolLog: (entry) => set((s) => ({ toolLog: [entry, ...s.toolLog].slice(0, 20) })),
       startChat: () => {
         const chat: Chat = {
           id: uid(),
@@ -277,6 +287,8 @@ export const useKiln = create<KilnState>()(
         systemPrompt: s.systemPrompt,
         temperature: s.temperature,
         voice: s.voice,
+        toolsOn: s.toolsOn,
+        toolLog: s.toolLog,
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {
@@ -286,6 +298,8 @@ export const useKiln = create<KilnState>()(
           useKiln.setState({
             hydrated: true,
             voice,
+            toolsOn: state.toolsOn !== false,
+            toolLog: Array.isArray(state.toolLog) ? state.toolLog.slice(0, 20) : [],
             selection: { ...state.selection, model: liveModel(state.selection.model) },
           });
           applyTheme(state.theme);

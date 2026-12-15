@@ -1,4 +1,20 @@
 (function () {
+  function kilnDecode(b64) {
+    var bin = atob(b64);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(out);
+  }
+  window.__kilnTool = function (id, b64) {
+    var text = "";
+    try {
+      text = kilnDecode(b64);
+    } catch (e) {
+      text = "";
+    }
+    var fn = window.__kilnOnTool;
+    if (typeof fn === "function") fn(id, text);
+  };
   if (location.hostname === "appassets.androidplatform.net" && location.pathname !== "/") {
     try {
       history.replaceState(null, "", "/");

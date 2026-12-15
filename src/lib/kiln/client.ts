@@ -1,6 +1,7 @@
 import { previewPathPrefix } from "@/lib/preview-path-prefix";
 import { checkAccount, type AccountId } from "@/lib/kiln/accounts";
 import { parseChatBody, streamChat, synthesize, transcribe, checkProviderKey } from "@/lib/kiln/upstream";
+import type { ToolCall } from "@/lib/kiln/tools";
 import type { ProviderId } from "@/lib/kiln/catalog";
 
 type KilnWindow = Window & {
@@ -26,7 +27,7 @@ function onDevice(): boolean {
   return typeof view.KilnNative?.request === "function";
 }
 
-export type StreamEvent = { d?: string; error?: string; done?: boolean };
+export type StreamEvent = { d?: string; error?: string; done?: boolean; t?: ToolCall };
 
 export async function readEventStream(
   res: Response,
@@ -69,7 +70,12 @@ export async function readEventStream(
   }
 }
 
-export async function postChat(body: unknown, signal: AbortSignal, onDelta: (text: string) => void) {
+export async function postChat(
+  body: unknown,
+  signal: AbortSignal,
+  onDelta: (text: string) => void,
+  onTool?: (call: ToolCall) => void,
+) {
   const res = onDevice()
     ? streamChat(parseChatBody(body, window.location.origin), signal)
     : await fetch(apiUrl("/api/chat"), {
@@ -89,6 +95,7 @@ export async function postChat(body: unknown, signal: AbortSignal, onDelta: (tex
     (event) => {
       if (event.error) error = event.error;
       if (event.d) onDelta(event.d);
+      if (event.t && onTool) onTool(event.t);
     },
     signal,
   );

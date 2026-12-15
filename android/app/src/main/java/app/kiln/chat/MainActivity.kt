@@ -61,6 +61,51 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK && uri != null) finishFile(arrayOf(uri)) else finishFile(null)
     }
     private var pendingSave: File? = null
+    private var permitDone: ((Boolean) -> Unit)? = null
+    private var locationId: String? = null
+    private var locationPrecise = false
+    private var toolId: String? = null
+    private var toolShot: Uri? = null
+    private val toolPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val done = permitDone
+        permitDone = null
+        done?.invoke(result.values.all { it })
+    }
+    private val locationPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val id = locationId
+        val precise = locationPrecise
+        locationId = null
+        if (id == null) return@registerForActivityResult
+        if (!granted) bridge.replyError(id, "Location permission was denied.") else bridge.locate(id, precise)
+    }
+    private val toolCameraPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val id = toolId
+        if (id == null) return@registerForActivityResult
+        if (!granted) {
+            toolId = null
+            bridge.replyError(id, "Camera permission was denied.")
+            return@registerForActivityResult
+        }
+        if (!openToolCamera()) {
+            toolId = null
+            bridge.replyError(id, "The camera is not available.")
+        }
+    }
+    private val toolShotResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val id = toolId
+        val uri = toolShot
+        toolId = null
+        toolShot = null
+        if (id == null) return@registerForActivityResult
+        if (result.resultCode == Activity.RESULT_OK && uri != null) bridge.readImage(id, uri) else bridge.replyError(id, "The photo was cancelled.")
+    }
+    private val toolPickResult = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val id = toolId
+        toolId = null
+        if (id == null) return@registerForActivityResult
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) bridge.readImage(id, uri) else bridge.replyError(id, "The photo was cancelled.")
+    }
     private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         finishFile(chosenUris(result.resultCode, result.data))
     }
@@ -91,6 +136,60 @@ class MainActivity : ComponentActivity() {
         setContentView(webView)
         bridge = KilnBridge(webView)
         bridge.onFile = { mode, file, mime, name -> handoff(mode, file, mime, name) }
+        bridge.onPermit = permit@{ perms, done ->
+            val known = setOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.CAMERA,
+            )
+            if (perms.isEmpty() || perms.any { it !in known }) {
+                done(false)
+                return@permit
+            }
+            if (perms.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) {
+                done(true)
+                return@permit
+            }
+            permitDone = done
+            toolPerms.launch(perms)
+        }
+        bridge.onCapture = capture@{ id, camera ->
+            if (toolId != null) {
+                bridge.replyError(id, "Another photo request is already open.")
+                return@capture
+            }
+            toolId = id
+            if (!camera) {
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "image/*"
+                }
+                runCatching { toolPickResult.launch(intent) }.onFailure {
+                    toolId = null
+                    bridge.replyError(id, "The photo picker is not available.")
+                }
+                return@capture
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                if (!openToolCamera()) {
+                    toolId = null
+                    bridge.replyError(id, "The camera is not available.")
+                }
+            } else {
+                toolCameraPerm.launch(Manifest.permission.CAMERA)
+            }
+        }
+        bridge.onLocation = { id, precise ->
+            val perm = if (precise) Manifest.permission.ACCESS_FINE_LOCATION else Manifest.permission.ACCESS_COARSE_LOCATION
+            val granted = ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+            if (granted) bridge.locate(id, precise)
+            else {
+                locationId = id
+                locationPrecise = precise
+                locationPerm.launch(perm)
+            }
+        }
         webView.setBackgroundColor(0xFF0F0E0C.toInt())
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -192,9 +291,9 @@ class MainActivity : ComponentActivity() {
         })
         if (savedInstanceState == null) {
             val prefs = getPreferences(MODE_PRIVATE)
-            if (prefs.getInt("shell", 0) != 10) {
+            if (prefs.getInt("shell", 0) != 11) {
                 webView.clearCache(true)
-                prefs.edit().putInt("shell", 10).apply()
+                prefs.edit().putInt("shell", 11).apply()
             }
             webView.loadUrl("https://appassets.androidplatform.net/")
         } else {
@@ -280,6 +379,27 @@ class MainActivity : ComponentActivity() {
         val callback = fileCallback
         fileCallback = null
         callback?.onReceiveValue(uris)
+    }
+
+    private fun openToolCamera(): Boolean {
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        val uri = runCatching { createTempImageUri() }.getOrNull() ?: return false
+        if (intent.resolveActivity(packageManager) == null) return false
+        toolShot = uri
+        intent.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+        intent.clipData = ClipData.newUri(contentResolver, "photo", uri)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val resolved = packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        for (info in resolved) {
+            grantUriPermission(info.activityInfo.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+        return runCatching {
+            toolShotResult.launch(intent)
+            true
+        }.getOrElse {
+            toolShot = null
+            false
+        }
     }
 
     private fun openCamera(): Boolean {

@@ -43,6 +43,18 @@ import { pickRecorderMime, postChat, speakText, stopSpeech, testKey, transcribeB
 import { readFiles, releaseBlob, takeBlob, turnsFromMessages } from "@/lib/kiln/files";
 import { Markdown } from "@/lib/kiln/markdown";
 import {
+  bindToolResults,
+  checkedArgs,
+  knownTool,
+  prettyArgs,
+  runDeviceTool,
+  supportsTools,
+  toolBlurb,
+  toolLabel,
+  toolNote,
+  type ToolCall,
+} from "@/lib/kiln/tools";
+import {
   applyTheme,
   resolvedDark,
   useKiln,
@@ -173,6 +185,10 @@ export function KilnApp() {
   const updateMessage = useKiln((s) => s.updateMessage);
   const removeMessage = useKiln((s) => s.removeMessage);
   const clearChats = useKiln((s) => s.clearChats);
+  const toolsOn = useKiln((s) => s.toolsOn);
+  const toolLog = useKiln((s) => s.toolLog);
+  const setToolsOn = useKiln((s) => s.setToolsOn);
+  const pushToolLog = useKiln((s) => s.pushToolLog);
 
   const [chatsOpen, setChatsOpen] = useState(false);
   const [modelsOpen, setModelsOpen] = useState(false);
@@ -192,6 +208,7 @@ export function KilnApp() {
   const [files, setFiles] = useState<DraftFile[]>([]);
   const [viewing, setViewing] = useState<ChatAttachment | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
+  const [toolAsk, setToolAsk] = useState<ToolCall | null>(null);
 
   const threadRef = useRef<HTMLDivElement>(null);
   const pinRef = useRef(true);
@@ -202,6 +219,7 @@ export function KilnApp() {
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const toolAnswerRef = useRef<((ok: boolean) => void) | null>(null);
   const active = chats.find((chat) => chat.id === activeId) ?? null;
   const [dark, setDark] = useState(true);
 
@@ -241,6 +259,10 @@ export function KilnApp() {
   useEffect(() => {
     const view = window as Window & { __kilnBack?: () => boolean };
     view.__kilnBack = () => {
+      if (toolAnswerRef.current) {
+        toolAnswerRef.current(false);
+        return true;
+      }
       if (viewing) {
         setViewing(null);
         return true;
@@ -327,32 +349,83 @@ export function KilnApp() {
     }
     setBusy(true);
     setBanner("");
-    const acc = { text: "" };
+    const useTools = state.toolsOn !== false && supportsTools(state.selection.provider);
+    const system = prior.filter((message) => message.role === "system").slice(0, 1);
+    const rest = prior.filter((message) => message.role !== "system").slice(-30);
+    let messages: ChatTurn[] = useTools
+      ? [{ role: "system", content: toolNote(system[0]?.content || state.systemPrompt) }, ...rest]
+      : [...system, ...rest];
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    let shown = "";
     let timer = 0;
     const flush = () => {
       timer = 0;
-      updateMessage(chatId, asstId, { content: acc.text });
+      updateMessage(chatId, asstId, { content: shown });
     };
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
     try {
-      await postChat(
-        {
-          provider: state.selection.provider,
-          model: state.selection.model,
-          apiKey: key,
-          temperature: state.temperature,
-          customBase: state.customBase,
-          messages: prior,
-        },
-        ctrl.signal,
-        (delta) => {
-          acc.text += delta;
-          if (!timer) timer = window.setTimeout(flush, 80);
-        },
-      );
+      bindToolResults();
+      for (let round = 0; round < 3; round += 1) {
+        const calls: ToolCall[] = [];
+        const before = shown;
+        await postChat(
+          {
+            provider: state.selection.provider,
+            model: state.selection.model,
+            apiKey: key,
+            temperature: state.temperature,
+            customBase: state.customBase,
+            messages,
+            tools: useTools,
+          },
+          ctrl.signal,
+          (delta) => {
+            shown += delta;
+            if (!timer) timer = window.setTimeout(flush, 80);
+          },
+          (call) => calls.push(call),
+        );
+        window.clearTimeout(timer);
+        timer = 0;
+        if (!calls.length || !useKiln.getState().toolsOn) break;
+        if (round === 2) {
+          shown = shown.trim() || "Kiln stopped after three device requests.";
+          break;
+        }
+        const batch = calls.slice(0, 2);
+        const shots: { mime: "image/jpeg"; data: string }[] = [];
+        messages = [...messages, { role: "assistant", content: shown.slice(before.length).trim(), toolCalls: batch }];
+        for (const call of batch) {
+          if (ctrl.signal.aborted) break;
+          if (!knownTool(call.name)) {
+            pushToolLog({ at: Date.now(), name: call.name.slice(0, 40), decision: "error" });
+            messages.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify({ ok: false, error: "That tool is not available." }) });
+            continue;
+          }
+          const checked = checkedArgs(call.name, call.arguments);
+          if (!checked.ok) {
+            pushToolLog({ at: Date.now(), name: call.name, decision: "error" });
+            messages.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify({ ok: false, error: checked.error }) });
+            continue;
+          }
+          updateMessage(chatId, asstId, { content: shown.trim() || `Waiting for you to allow ${toolLabel(call.name)}.` });
+          const allowed = await confirmTool(call, ctrl.signal);
+          if (!allowed) {
+            pushToolLog({ at: Date.now(), name: call.name, decision: "deny" });
+            messages.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify({ ok: false, error: "The user denied this request." }) });
+            continue;
+          }
+          const result = await runDeviceTool(call.name, checked.args);
+          pushToolLog({ at: Date.now(), name: call.name, decision: result.ok ? "allow" : "error" });
+          messages.push({ role: "tool", toolCallId: call.id, name: call.name, content: result.text });
+          if (result.image) shots.push(result.image);
+        }
+        if (shots.length) messages.push({ role: "user", content: "Photos from the allowed tools.", images: shots.slice(0, 2) });
+        if (ctrl.signal.aborted) break;
+        if (shown && !shown.endsWith("\n")) shown += "\n\n";
+      }
       window.clearTimeout(timer);
-      const finalText = acc.text.trim();
+      const finalText = shown.trim();
       if (!finalText) {
         updateMessage(chatId, asstId, {
           content: "The model returned an empty reply. Try another model, or check the key.",
@@ -361,17 +434,17 @@ export function KilnApp() {
         });
         return;
       }
-      updateMessage(chatId, asstId, { content: acc.text, pending: false, error: false });
+      updateMessage(chatId, asstId, { content: shown, pending: false, error: false });
       if (state.voice.autoSpeak && state.voice.tts !== "off") {
-        void playVoice(asstId, acc.text);
+        void playVoice(asstId, shown);
       }
     } catch (error) {
       window.clearTimeout(timer);
       if (ctrl.signal.aborted) {
         updateMessage(chatId, asstId, {
-          content: acc.text || "Stopped.",
+          content: shown || "Stopped.",
           pending: false,
-          error: !acc.text,
+          error: !shown,
         });
       } else {
         const message = error instanceof Error ? error.message : "The model could not answer.";
@@ -380,7 +453,24 @@ export function KilnApp() {
     } finally {
       setBusy(false);
       abortRef.current = null;
+      setToolAsk(null);
     }
+  }
+
+  function confirmTool(call: ToolCall, signal: AbortSignal): Promise<boolean> {
+    return new Promise((resolve) => {
+      const finish = (ok: boolean) => {
+        if (toolAnswerRef.current !== finish) return;
+        toolAnswerRef.current = null;
+        setToolAsk(null);
+        signal.removeEventListener("abort", onAbort);
+        resolve(ok);
+      };
+      const onAbort = () => finish(false);
+      toolAnswerRef.current = finish;
+      signal.addEventListener("abort", onAbort, { once: true });
+      setToolAsk(call);
+    });
   }
 
   function historyFor(chatId: string, skipId: string): ChatTurn[] {
@@ -1092,6 +1182,34 @@ export function KilnApp() {
           <VoiceFields voice={voice} setVoice={setVoice} />
 
           <section className="sheet-section">
+            <h3 className="kicker">Device</h3>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={toolsOn}
+              className="mt-2 flex w-full items-center justify-between gap-3 text-left"
+              onClick={() => setToolsOn(!toolsOn)}
+            >
+              <span>
+                <span className="block text-sm">Device tools</span>
+                <span className="mt-1 block text-xs text-muted">Each use still asks you first.</span>
+              </span>
+              <span className={`inline-flex h-7 min-w-12 items-center justify-center rounded-full px-2 text-xs ${toolsOn ? "seg-on" : "bg-surface-2 text-muted"}`}>
+                {toolsOn ? "On" : "Off"}
+              </span>
+            </button>
+            {toolLog.length ? (
+              <ul className="mt-3 flex flex-col gap-1 text-xs text-muted">
+                {toolLog.slice(0, 5).map((entry) => (
+                  <li key={`${entry.at}-${entry.name}`}>
+                    {toolLabel(entry.name)} · {entry.decision}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+
+          <section className="sheet-section">
             <h3 className="kicker">Replies</h3>
             <label className="mt-2 block text-sm">
               Temperature {temperature.toFixed(1)}
@@ -1124,7 +1242,30 @@ export function KilnApp() {
         </div>
       </Sheet>
       {viewing ? <FileView file={viewing} onClose={() => setViewing(null)} onError={setBanner} /> : null}
+      {toolAsk ? <ToolAsk call={toolAsk} onAllow={() => toolAnswerRef.current?.(true)} onDeny={() => toolAnswerRef.current?.(false)} /> : null}
     </main>
+  );
+}
+
+function ToolAsk({ call, onAllow, onDeny }: { call: ToolCall; onAllow: () => void; onDeny: () => void }) {
+  const checked = checkedArgs(call.name, call.arguments);
+  const args = checked.ok ? checked.args : {};
+  const extra = prettyArgs(call.arguments);
+  return (
+    <div className="tool-ask" role="dialog" aria-modal="true" aria-label="Allow this once">
+      <p className="kicker">Allow this once</p>
+      <h2 className="mt-1 text-lg">{toolLabel(call.name)}</h2>
+      <p className="mt-1 text-sm text-muted">{toolBlurb(call.name, args)}</p>
+      {extra ? <pre className="mt-3 max-h-28 overflow-auto whitespace-pre-wrap text-xs text-muted">{extra}</pre> : null}
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <button type="button" className="h-12 rounded-2xl bg-surface-2 text-sm" onClick={onDeny}>
+          Deny
+        </button>
+        <button type="button" className="h-12 rounded-2xl bg-fg text-sm text-bg" onClick={onAllow}>
+          Allow
+        </button>
+      </div>
+    </div>
   );
 }
 

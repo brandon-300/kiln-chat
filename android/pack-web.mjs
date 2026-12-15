@@ -38,7 +38,7 @@ const hardenOpts = {
   unicodeEscapeSequence: false,
   target: "browser",
   reservedNames: ["^__kiln", "^KilnNative"],
-  reservedStrings: ["__kilnHead", "__kilnChunk", "__kilnEnd", "__kilnBack", "__kilnInstall", "__kilnFetchPatched", "KilnNative"],
+  reservedStrings: ["__kilnHead", "__kilnChunk", "__kilnEnd", "__kilnBack", "__kilnInstall", "__kilnFetchPatched", "__kilnTool", "__kilnOnTool", "KilnNative"],
 };
 
 function harden(code, sourceType) {
@@ -67,7 +67,7 @@ function assertBridge(code) {
     return Promise.resolve();
   };
   vm.runInContext(code, vm.createContext(sandbox), { timeout: 2000 });
-  for (const name of ["__kilnHead", "__kilnChunk", "__kilnEnd", "__kilnInstall"]) {
+  for (const name of ["__kilnHead", "__kilnChunk", "__kilnEnd", "__kilnInstall", "__kilnTool"]) {
     if (typeof sandbox[name] !== "function") {
       console.error("Obfuscation dropped " + name);
       process.exit(1);

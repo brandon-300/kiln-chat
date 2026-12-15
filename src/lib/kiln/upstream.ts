@@ -1,8 +1,16 @@
 import { liveModel, providerById, type ProviderId, type Wire } from "@/lib/kiln/catalog";
+import { anthropicTools, geminiTools, openaiTools, settleTools, supportsTools, type ToolCall } from "@/lib/kiln/tools";
 
 export type ChatImage = { mime: string; data: string };
 
-export type ChatTurn = { role: "system" | "user" | "assistant"; content: string; images?: ChatImage[] };
+export type ChatTurn = {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string;
+  images?: ChatImage[];
+  toolCalls?: ToolCall[];
+  toolCallId?: string;
+  name?: string;
+};
 
 const PROVIDER_IDS = new Set<ProviderId>([
   "groq",
@@ -132,11 +140,16 @@ function splitSystem(messages: ChatTurn[]): { system: string; turns: ChatTurn[] 
     .map((m) => m.content.trim())
     .filter(Boolean)
     .join("\n\n");
-  const turns = messages.filter((m) => m.role !== "system" && (m.content.trim() || !!m.images?.length));
+  const turns = messages.filter((message) => {
+    if (message.role === "system") return false;
+    if (message.role === "tool" || message.toolCalls?.length) return true;
+    return message.content.trim().length > 0 || !!message.images?.length;
+  });
   return { system, turns };
 }
 
 type Emit = (text: string) => void;
+type ToolAcc = { id: string; name: string; arguments: string };
 
 const IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 
@@ -193,7 +206,8 @@ function geminiParts(turn: ChatTurn): GeminiPart[] {
   return parts.length ? parts : [{ text: " " }];
 }
 
-async function readUpstream(res: Response, secret: string, onDelta: Emit, wire: Wire) {
+async function readUpstream(res: Response, secret: string, onDelta: Emit, wire: Wire, collect: boolean): Promise<ToolCall[]> {
+  const found = new Map<number, ToolAcc>();
   if (!res.ok) throw new Error(await errorText(res, secret));
   if (!res.body) throw new Error("The provider returned an empty response.");
   const ctype = res.headers.get("content-type") || "";
@@ -201,7 +215,8 @@ async function readUpstream(res: Response, secret: string, onDelta: Emit, wire: 
     const json = (await res.json()) as Record<string, unknown>;
     const text = textFromJson(json, wire);
     if (text) onDelta(text);
-    return;
+    if (collect) absorbTools(json, wire, found);
+    return settleTools(found);
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -227,11 +242,13 @@ async function readUpstream(res: Response, secret: string, onDelta: Emit, wire: 
           emitted = true;
           onDelta(piece.text);
         }
+        if (collect) absorbTools(json, wire, found);
       } catch {
       }
     }
   }
   if (!emitted && reasoning.trim()) onDelta(reasoning.slice(0, 4000));
+  return settleTools(found);
 }
 
 function textFromJson(json: Record<string, unknown>, wire: Wire): string {
@@ -290,6 +307,70 @@ function geminiText(json: Record<string, unknown>): string {
     .join("");
 }
 
+function absorbTools(json: Record<string, unknown>, wire: Wire, found: Map<number, ToolAcc>) {
+  if (wire === "anthropic") {
+    const type = json.type;
+    if (type === "content_block_start") {
+      const block = json.content_block as { type?: string; id?: string; name?: string } | undefined;
+      const index = typeof json.index === "number" ? json.index : found.size;
+      if (block?.type === "tool_use" && typeof block.name === "string") {
+        found.set(index, { id: typeof block.id === "string" ? block.id : "", name: block.name, arguments: "" });
+      }
+    }
+    if (type === "content_block_delta") {
+      const delta = json.delta as { type?: string; partial_json?: string } | undefined;
+      const index = typeof json.index === "number" ? json.index : 0;
+      if (delta?.type === "input_json_delta" && delta.partial_json && found.has(index)) {
+        const item = found.get(index);
+        if (item && item.arguments.length < 2000) item.arguments += delta.partial_json;
+      }
+    }
+    const content = json.content;
+    if (Array.isArray(content)) {
+      content.forEach((part, index) => {
+        if (!part || typeof part !== "object") return;
+        const block = part as { type?: string; id?: string; name?: string; input?: unknown };
+        if (block.type !== "tool_use" || typeof block.name !== "string") return;
+        found.set(index, {
+          id: typeof block.id === "string" ? block.id : "",
+          name: block.name,
+          arguments: JSON.stringify(block.input ?? {}).slice(0, 2000),
+        });
+      });
+    }
+    return;
+  }
+  if (wire === "gemini") {
+    const candidates = json.candidates;
+    if (!Array.isArray(candidates) || !candidates[0] || typeof candidates[0] !== "object") return;
+    const parts = (candidates[0] as { content?: { parts?: unknown } }).content?.parts;
+    if (!Array.isArray(parts)) return;
+    parts.forEach((part, index) => {
+      if (!part || typeof part !== "object") return;
+      const call = (part as { functionCall?: { name?: string; args?: unknown } }).functionCall;
+      if (!call || typeof call.name !== "string") return;
+      found.set(index, { id: "", name: call.name, arguments: JSON.stringify(call.args ?? {}).slice(0, 2000) });
+    });
+    return;
+  }
+  const choice = Array.isArray(json.choices) ? json.choices[0] : undefined;
+  if (!choice || typeof choice !== "object") return;
+  const message = (choice as { message?: { tool_calls?: unknown } }).message;
+  const delta = (choice as { delta?: { tool_calls?: unknown } }).delta;
+  const listed = message?.tool_calls ?? delta?.tool_calls;
+  if (!Array.isArray(listed)) return;
+  for (const item of listed) {
+    if (!item || typeof item !== "object") continue;
+    const call = item as { index?: number; id?: string; function?: { name?: string; arguments?: string } };
+    const index = typeof call.index === "number" ? call.index : found.size;
+    const current = found.get(index) ?? { id: "", name: "", arguments: "" };
+    if (typeof call.id === "string" && call.id) current.id = call.id;
+    if (typeof call.function?.name === "string") current.name += call.function.name;
+    if (typeof call.function?.arguments === "string" && current.arguments.length < 2000) current.arguments += call.function.arguments;
+    found.set(index, current);
+  }
+}
+
 function sseResponse(run: (send: (payload: Record<string, unknown>) => void) => Promise<void>): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -327,30 +408,139 @@ export function streamChat(
     customBase?: string;
     probe?: boolean;
     origin?: string;
+    tools?: boolean;
   },
   signal?: AbortSignal,
 ): Response {
   const model = liveModel(input.model);
-  const next = model === input.model ? input : { ...input, model };
+  let next = model === input.model ? input : { ...input, model };
+  if (next.tools && !supportsTools(next.provider)) next = { ...next, tools: false };
   return sseResponse(async (send) => {
     const wire = providerById(next.provider).wire;
     const maxTokens = next.probe ? 32 : 2048;
     let omitTemperature = wire === "openai" && next.provider === "openai";
-    const call = async (dropTemperature: boolean) => {
-      if (wire === "anthropic") return anthropicRequest(next, maxTokens, signal);
-      if (wire === "gemini") return geminiRequest(next, maxTokens, dropTemperature, signal);
-      return openaiRequest(next, maxTokens, dropTemperature || omitTemperature, signal);
+    let useTools = next.tools === true;
+    const call = async (dropTemperature: boolean, withTools: boolean) => {
+      const payload = { ...next, tools: withTools };
+      if (wire === "anthropic") return anthropicRequest(payload, maxTokens, signal);
+      if (wire === "gemini") return geminiRequest(payload, maxTokens, dropTemperature, signal);
+      return openaiRequest(payload, maxTokens, dropTemperature || omitTemperature, signal);
     };
-    let res = await call(false);
+    let res = await call(false, useTools);
     if (!res.ok && !next.probe && !signal?.aborted) {
       const err = await res.clone().text();
-      if (/temperature|max_tokens|max_completion_tokens/i.test(err)) {
+      if (useTools && /tool|function/i.test(err)) {
+        useTools = false;
+        res = await call(false, false);
+      }
+      if (!res.ok && /temperature|max_tokens|max_completion_tokens/i.test(err)) {
         omitTemperature = true;
-        res = await call(true);
+        res = await call(true, useTools);
       }
     }
-    await readUpstream(res, next.apiKey, (text) => send({ d: text }), wire);
+    const tools = await readUpstream(res, next.apiKey, (text) => send({ d: text }), wire, useTools);
+    for (const tool of tools) send({ t: tool });
   });
+}
+
+function openaiMessage(message: ChatTurn): Record<string, unknown> {
+  if (message.role === "tool") {
+    return { role: "tool", tool_call_id: message.toolCallId || "", content: message.content.slice(0, 6000) };
+  }
+  if (message.toolCalls?.length) {
+    return {
+      role: "assistant",
+      content: message.content || "",
+      tool_calls: message.toolCalls.map((call) => ({
+        id: call.id,
+        type: "function",
+        function: { name: call.name, arguments: call.arguments || "{}" },
+      })),
+    };
+  }
+  return { role: message.role, content: openaiContent(message) };
+}
+
+function anthropicMessages(turns: ChatTurn[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const turn of turns) {
+    if (turn.role === "tool") {
+      const block = { type: "tool_result", tool_use_id: turn.toolCallId || "", content: turn.content.slice(0, 6000) };
+      const last = out[out.length - 1];
+      if (last?.role === "user" && Array.isArray(last.content)) (last.content as unknown[]).push(block);
+      else out.push({ role: "user", content: [block] });
+      continue;
+    }
+    if (turn.role === "assistant" && turn.toolCalls?.length) {
+      const content: Record<string, unknown>[] = [];
+      if (turn.content.trim()) content.push({ type: "text", text: turn.content });
+      for (const call of turn.toolCalls) {
+        let input: unknown = {};
+        try {
+          input = JSON.parse(call.arguments || "{}");
+        } catch {
+          input = {};
+        }
+        content.push({ type: "tool_use", id: call.id, name: call.name, input });
+      }
+      out.push({ role: "assistant", content });
+      continue;
+    }
+    if (turn.role !== "user" && turn.role !== "assistant") continue;
+    const content = anthropicContent(turn);
+    const last = out[out.length - 1];
+    if (turn.role === "user" && last?.role === "user") {
+      const blocks = Array.isArray(last.content) ? (last.content as unknown[]) : [{ type: "text", text: String(last.content ?? "") }];
+      if (Array.isArray(content)) blocks.push(...content);
+      else blocks.push({ type: "text", text: content });
+      last.content = blocks;
+      continue;
+    }
+    out.push({ role: turn.role, content });
+  }
+  return out;
+}
+
+function geminiContents(turns: ChatTurn[]): { role: string; parts: Record<string, unknown>[] }[] {
+  const contents: { role: string; parts: Record<string, unknown>[] }[] = [];
+  for (const turn of turns) {
+    if (turn.role === "tool") {
+      let response: Record<string, unknown> = {};
+      try {
+        const parsed = JSON.parse(turn.content) as unknown;
+        response = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : { result: turn.content };
+      } catch {
+        response = { result: turn.content.slice(0, 6000) };
+      }
+      contents.push({
+        role: "user",
+        parts: [{ functionResponse: { name: turn.name || "tool", response } }],
+      });
+      continue;
+    }
+    if (turn.role === "assistant" && turn.toolCalls?.length) {
+      const parts: Record<string, unknown>[] = [];
+      if (turn.content.trim()) parts.push({ text: turn.content });
+      for (const call of turn.toolCalls) {
+        let args: unknown = {};
+        try {
+          args = JSON.parse(call.arguments || "{}");
+        } catch {
+          args = {};
+        }
+        parts.push({ functionCall: { name: call.name, args } });
+      }
+      contents.push({ role: "model", parts });
+      continue;
+    }
+    if (turn.role !== "user" && turn.role !== "assistant") continue;
+    const role = turn.role === "assistant" ? "model" : "user";
+    const parts = geminiParts(turn) as Record<string, unknown>[];
+    const last = contents[contents.length - 1];
+    if (last && last.role === role && !turn.toolCalls?.length) last.parts.push(...parts);
+    else contents.push({ role, parts });
+  }
+  return contents.length ? contents : [{ role: "user", parts: [{ text: " " }] }];
 }
 
 async function openaiRequest(
@@ -362,6 +552,7 @@ async function openaiRequest(
     temperature: number;
     customBase?: string;
     origin?: string;
+    tools?: boolean;
   },
   maxTokens: number,
   dropTemperature: boolean,
@@ -369,9 +560,13 @@ async function openaiRequest(
 ): Promise<Response> {
   const body: Record<string, unknown> = {
     model: input.model,
-    messages: input.messages.map((m) => ({ role: m.role, content: openaiContent(m) })),
+    messages: input.messages.map((message) => openaiMessage(message)),
     stream: true,
   };
+  if (input.tools) {
+    body.tools = openaiTools();
+    body.tool_choice = "auto";
+  }
   if (input.provider === "openai") body.max_completion_tokens = maxTokens;
   else body.max_tokens = maxTokens;
   if (!dropTemperature) body.temperature = input.temperature;
@@ -392,7 +587,7 @@ async function openaiRequest(
 }
 
 async function anthropicRequest(
-  input: { model: string; apiKey: string; messages: ChatTurn[] },
+  input: { model: string; apiKey: string; messages: ChatTurn[]; tools?: boolean },
   maxTokens: number,
   signal?: AbortSignal,
 ): Promise<Response> {
@@ -401,9 +596,10 @@ async function anthropicRequest(
     model: input.model,
     max_tokens: maxTokens,
     stream: true,
-    messages: turns.map((m) => ({ role: m.role, content: anthropicContent(m) })),
+    messages: anthropicMessages(turns),
   };
   if (system) body.system = system;
+  if (input.tools) body.tools = anthropicTools();
   return fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -417,20 +613,13 @@ async function anthropicRequest(
 }
 
 async function geminiRequest(
-  input: { model: string; apiKey: string; messages: ChatTurn[]; temperature: number },
+  input: { model: string; apiKey: string; messages: ChatTurn[]; temperature: number; tools?: boolean },
   maxTokens: number,
   dropTemperature: boolean,
   signal?: AbortSignal,
 ): Promise<Response> {
   const { system, turns } = splitSystem(input.messages);
-  const contents: { role: string; parts: GeminiPart[] }[] = [];
-  for (const turn of turns) {
-    const role = turn.role === "assistant" ? "model" : "user";
-    const parts = geminiParts(turn);
-    const last = contents[contents.length - 1];
-    if (last && last.role === role) last.parts.push(...parts);
-    else contents.push({ role, parts });
-  }
+  const contents = geminiContents(turns);
   const body: Record<string, unknown> = {
     contents,
     generationConfig: {
@@ -439,6 +628,7 @@ async function geminiRequest(
     },
   };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
+  if (input.tools) body.tools = geminiTools();
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(input.model)}:streamGenerateContent?alt=sse`;
   return fetch(url, {
     method: "POST",
@@ -637,18 +827,30 @@ export function parseChatBody(raw: unknown, origin?: string): Parameters<typeof 
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     throw new Error("Write a message first.");
   }
-  if (body.messages.length > 40) throw new Error("This chat is too long to send. Start a new one.");
+  if (body.messages.length > 48) throw new Error("This chat is too long to send. Start a new one.");
   const messages: ChatTurn[] = [];
   for (const item of body.messages) {
     if (!item || typeof item !== "object") continue;
     const role = (item as { role?: unknown }).role;
     const content = (item as { content?: unknown }).content;
-    if (role !== "system" && role !== "user" && role !== "assistant") continue;
+    if (role !== "system" && role !== "user" && role !== "assistant" && role !== "tool") continue;
     if (typeof content !== "string") continue;
-    const trimmed = content.trim().slice(0, 16_000);
+    const trimmed = content.trim().slice(0, role === "tool" ? 6000 : 16_000);
     const images = role === "user" ? parseImages((item as { images?: unknown }).images) : [];
-    if (!trimmed && images.length === 0) continue;
-    messages.push({ role, content: trimmed, images: images.length ? images : undefined });
+    const toolCalls = role === "assistant" ? parseToolCalls((item as { toolCalls?: unknown }).toolCalls) : [];
+    const toolCallId = typeof (item as { toolCallId?: unknown }).toolCallId === "string"
+      ? (item as { toolCallId: string }).toolCallId.slice(0, 80)
+      : "";
+    const name = typeof (item as { name?: unknown }).name === "string" ? (item as { name: string }).name.slice(0, 40) : "";
+    if (!trimmed && images.length === 0 && toolCalls.length === 0) continue;
+    messages.push({
+      role,
+      content: trimmed,
+      images: images.length ? images : undefined,
+      toolCalls: toolCalls.length ? toolCalls : undefined,
+      toolCallId: toolCallId || undefined,
+      name: name || undefined,
+    });
   }
   if (!messages.some((m) => m.role === "user")) throw new Error("Write a message first.");
   const temperatureRaw = typeof body.temperature === "number" ? body.temperature : 0.7;
@@ -662,6 +864,22 @@ export function parseChatBody(raw: unknown, origin?: string): Parameters<typeof 
     temperature,
     customBase,
     probe: body.probe === true,
+    tools: body.tools === true,
     origin,
   };
+}
+
+function parseToolCalls(value: unknown): ToolCall[] {
+  if (!Array.isArray(value)) return [];
+  const calls: ToolCall[] = [];
+  for (const item of value) {
+    if (calls.length >= 2 || !item || typeof item !== "object") continue;
+    const id = (item as { id?: unknown }).id;
+    const name = (item as { name?: unknown }).name;
+    const args = (item as { arguments?: unknown }).arguments;
+    if (typeof id !== "string" || typeof name !== "string" || typeof args !== "string") continue;
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(id) || !/^[a-z_]{1,40}$/.test(name)) continue;
+    calls.push({ id, name, arguments: args.slice(0, 2000) });
+  }
+  return calls;
 }
