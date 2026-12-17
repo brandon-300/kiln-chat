@@ -6,7 +6,7 @@ The bridge only sends HTTPS requests, refuses private network addresses, and sto
 
 ## Install
 
-1. Download [Kiln.apk](https://github.com/brandon-300/kiln-chat/releases/download/v1.1.7/Kiln.apk).
+1. Download [Kiln.apk](https://github.com/brandon-300/kiln-chat/releases/download/v1.1.8/Kiln.apk).
 2. Open the file in the Files or Downloads app.
 3. If Android asks, allow this install. Install over the existing Kiln app. The build is signed so the phone can update it later with the same signature.
 4. Open Kiln. Paste a key, tap Test key, and it is saved only if the check succeeds. Keys stay on the phone. RapidAPI.com and Apify.com have their own sections and use the same check.
@@ -21,6 +21,6 @@ Back closes the open menu or returns from a conversation to the start screen. On
 
 Keys and chats are stored in the app's private storage. Uninstalling Kiln deletes them.
 
-Settings has a Device tools switch. When it is on, a model that supports tools can ask for the phone model and battery, the clipboard text, names in Downloads and Documents, one photo, or the current location. Kiln shows the request and runs it only after Allow. Deny, or Back, cancels it. Gemini keeps the signature from each request so the next reply can use the result. The model does not get contacts, messages, a shell, or background location. Turn the switch off to stop offering the tools. A short list of recent allows and denials stays on the phone.
+Settings has a Device tools switch. When it is on, a model that supports tools can ask for the phone model and battery, the clipboard text, names in Downloads and Documents, one photo, or the current location. Kiln shows the request and runs it only after Allow. The result is returned to the chat immediately. Deny, or Back, cancels it. Gemini keeps the signature from each request so the next reply can use the result. The model does not get contacts, messages, a shell, or background location. Turn the switch off to stop offering the tools. A short list of recent allows and denials stays on the phone.
 
 The release build is obfuscated. The phone code is renamed and shrunk, and the chat script shipped inside the app hides its text. That does not change how Kiln works. A copy of the APK signed with a different key will not open.

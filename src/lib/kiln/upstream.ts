@@ -319,7 +319,7 @@ function geminiText(json: Record<string, unknown>): string {
 function keptSignature(value: unknown): string {
   if (typeof value !== "string") return "";
   const text = value.trim();
-  if (text.length < 8 || text.length > 16000) return "";
+  if (text.length < 8 || text.length > 80_000) return "";
   if (/[\u0000-\u001f]/.test(text)) return "";
   return text;
 }

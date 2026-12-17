@@ -106,40 +106,67 @@ class KilnBridge(private val webView: WebView) {
     }
 
     @JavascriptInterface
-    fun tool(id: String, name: String, argsJson: String) {
-        if (!ID.matches(id)) return
-        if (name.length > 40 || argsJson.length > 2000) {
-            reply(id, fail("That request is not valid."))
-            return
-        }
+    fun kilnTool(id: String, name: String, argsJson: String): String = runTool(id, name, argsJson)
+
+    @JavascriptInterface
+    fun tool(id: String, name: String, argsJson: String): String = runTool(id, name, argsJson)
+
+    private fun runTool(id: String, name: String, argsJson: String): String {
+        if (!ID.matches(id)) return fail("That request is not valid.")
+        if (name.length > 40 || argsJson.length > 2000) return reject(id, "That request is not valid.")
         val args = runCatching { JSONObject(argsJson.ifBlank { "{}" }) }.getOrElse {
-            reply(id, fail("That request is not valid."))
-            return
+            return reject(id, "That request is not valid.")
         }
-        when (name) {
-            "get_device_info" -> {
-                if (!plain(args)) reply(id, fail("That request was rejected."))
-                else pool.execute { reply(id, deviceInfo()) }
+        return when (name) {
+            "get_device_info" -> runCatching { deviceInfo() }.getOrElse { fail("The phone could not run that request.") }
+            "get_clipboard" -> onMain { clipboard() }
+            "list_files" -> {
+                listFiles(id, args)
+                ""
             }
-            "get_clipboard" -> webView.post {
-                if (!plain(args)) reply(id, fail("That request was rejected."))
-                else reply(id, clipboard())
+            "get_location" -> {
+                webView.post {
+                    if (!only(args, setOf("accuracy")) || dirty(args)) reply(id, fail("That request was rejected."))
+                    else onLocation?.invoke(id, args.optString("accuracy") == "precise") ?: reply(id, fail("Location is not available."))
+                }
+                ""
             }
-            "list_files" -> listFiles(id, args)
-            "get_location" -> webView.post {
-                if (!only(args, setOf("accuracy")) || dirty(args)) reply(id, fail("That request was rejected."))
-                else onLocation?.invoke(id, args.optString("accuracy") == "precise") ?: reply(id, fail("Location is not available."))
+            "pick_image" -> {
+                webView.post {
+                    if (!plain(args)) reply(id, fail("That request was rejected."))
+                    else onCapture?.invoke(id, false) ?: reply(id, fail("The photo picker is not available."))
+                }
+                ""
             }
-            "pick_image" -> webView.post {
-                if (!plain(args)) reply(id, fail("That request was rejected."))
-                else onCapture?.invoke(id, false) ?: reply(id, fail("The photo picker is not available."))
+            "take_photo" -> {
+                webView.post {
+                    if (!plain(args)) reply(id, fail("That request was rejected."))
+                    else onCapture?.invoke(id, true) ?: reply(id, fail("The camera is not available."))
+                }
+                ""
             }
-            "take_photo" -> webView.post {
-                if (!plain(args)) reply(id, fail("That request was rejected."))
-                else onCapture?.invoke(id, true) ?: reply(id, fail("The camera is not available."))
-            }
-            else -> reply(id, fail("That tool is not available."))
+            else -> reject(id, "That tool is not available.")
         }
+    }
+
+    private fun reject(id: String, message: String): String {
+        val error = fail(message)
+        reply(id, error)
+        return error
+    }
+
+    private fun onMain(block: () -> String): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching { block() }.getOrElse { fail("The phone could not run that request.") }
+        }
+        val gate = CountDownLatch(1)
+        val box = arrayOf("")
+        webView.post {
+            box[0] = runCatching { block() }.getOrElse { fail("The phone could not run that request.") }
+            gate.countDown()
+        }
+        if (!gate.await(2, TimeUnit.SECONDS)) return fail("That request timed out.")
+        return box[0].ifBlank { fail("That request timed out.") }
     }
 
     fun replyTool(id: String, json: String) = reply(id, json)

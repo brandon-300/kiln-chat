@@ -12,6 +12,8 @@
     } catch (e) {
       text = "";
     }
+    window.__kilnBox = window.__kilnBox || {};
+    window.__kilnBox[id] = text;
     var fn = window.__kilnOnTool;
     if (typeof fn === "function") fn(id, text);
   };

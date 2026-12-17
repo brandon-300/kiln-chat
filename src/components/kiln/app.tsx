@@ -51,6 +51,7 @@ import {
   runDeviceTool,
   supportsTools,
   toolBlurb,
+  toolFact,
   toolLabel,
   toolNote,
   type ToolCall,
@@ -421,6 +422,11 @@ export function KilnApp() {
           pushToolLog({ at: Date.now(), name, decision: result.ok ? "allow" : "error" });
           messages.push({ role: "tool", toolCallId: call.id, name, content: result.text });
           if (result.image) shots.push(result.image);
+          const fact = result.ok ? toolFact(name, result.text) : result.error || "The request failed.";
+          if (fact) {
+            shown = `${shown.trim()}\n\n${fact}`.trim();
+            updateMessage(chatId, asstId, { content: shown });
+          }
         }
         if (shots.length) messages.push({ role: "user", content: "Photos from the allowed tools.", images: shots.slice(0, 2) });
         if (ctrl.signal.aborted) break;

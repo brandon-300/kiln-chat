@@ -180,9 +180,42 @@ function geminiSchema(schema: Record<string, unknown>): Record<string, unknown> 
   return next;
 }
 
+export function toolFact(name: string, text: string): string {
+  let data: Record<string, unknown> = {};
+  try {
+    data = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return "";
+  }
+  if (data.ok !== true) return "";
+  if (name === "get_device_info") {
+    const free = typeof data.freeBytes === "number" ? `${(data.freeBytes / 1e9).toFixed(1)} GB free` : "";
+    return [data.model, typeof data.android === "string" ? `Android ${data.android}` : "", typeof data.battery === "number" ? `battery ${data.battery}%` : "", free]
+      .filter((item) => typeof item === "string" && item)
+      .join(" · ");
+  }
+  if (name === "get_clipboard") {
+    const clip = typeof data.text === "string" ? data.text.trim() : "";
+    return clip ? `Clipboard: ${clip.slice(0, 180)}` : "Clipboard is empty.";
+  }
+  if (name === "list_files") {
+    const count = Array.isArray(data.files) ? data.files.length : 0;
+    return count ? `${count} files.` : "No files in that folder.";
+  }
+  if (name === "get_location") {
+    const lat = typeof data.lat === "number" ? data.lat.toFixed(5) : "";
+    const lon = typeof data.lon === "number" ? data.lon.toFixed(5) : "";
+    return lat && lon ? `Location ${lat}, ${lon}` : "";
+  }
+  return "";
+}
+
+type NativeTool = (id: string, name: string, argsJson: string) => string | void;
+
 type ToolWindow = Window & {
-  KilnNative?: { tool?: (id: string, name: string, argsJson: string) => void };
+  KilnNative?: { tool?: NativeTool; kilnTool?: NativeTool };
   __kilnOnTool?: (id: string, text: string) => void;
+  __kilnBox?: Record<string, string>;
 };
 
 const pending = new Map<string, (text: string) => void>();
@@ -192,10 +225,18 @@ function toolWindow(): ToolWindow | null {
   return window as ToolWindow;
 }
 
+function kilnKey(kind: "hook" | "box" | "call" | "host" | "plain"): string {
+  if (kind === "hook") return String.fromCharCode(95, 95, 107, 105, 108, 110, 79, 110, 84, 111, 111, 108);
+  if (kind === "box") return String.fromCharCode(95, 95, 107, 105, 108, 110, 66, 111, 120);
+  if (kind === "host") return String.fromCharCode(75, 105, 108, 110, 78, 97, 116, 105, 118, 101);
+  if (kind === "plain") return String.fromCharCode(116, 111, 111, 108);
+  return String.fromCharCode(107, 105, 108, 110, 84, 111, 111, 108);
+}
+
 export function bindToolResults() {
   const view = toolWindow();
   if (!view) return;
-  view.__kilnOnTool = (id, text) => {
+  (view as unknown as Record<string, (id: string, text: string) => void>)[kilnKey("hook")] = (id, text) => {
     const done = pending.get(id);
     if (!done) return;
     pending.delete(id);
@@ -203,32 +244,48 @@ export function bindToolResults() {
   };
 }
 
+function toolId(): string {
+  const bytes = new Uint8Array(8);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (byte) => (byte % 36).toString(36)).join("");
+}
+
 export function runDeviceTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
   const view = toolWindow();
-  const native = view?.KilnNative?.tool;
-  if (!view || typeof native !== "function") {
+  const bag = view as unknown as Record<string, Record<string, NativeTool | undefined> | Record<string, string> | undefined> | null;
+  const host = bag?.[kilnKey("host")] as { kilnTool?: NativeTool; tool?: NativeTool } | undefined;
+  const call = host?.[kilnKey("call") as "kilnTool"] || host?.[kilnKey("plain") as "tool"];
+  if (!view || typeof call !== "function") {
     return Promise.resolve({ ok: false, error: "This tool only works in the Kiln app.", text: "This tool only works in the Kiln app." });
   }
   bindToolResults();
-  const id = Math.random().toString(36).slice(2, 12);
-  const wait = name === "get_location" || name === "pick_image" || name === "take_photo" ? 60_000 : 12_000;
+  const id = toolId();
+  const wait = name === "get_location" || name === "pick_image" || name === "take_photo" ? 60_000 : 20_000;
   return new Promise((resolve) => {
-    const timer = window.setTimeout(() => {
-      pending.delete(id);
-      const text = "That request timed out.";
-      resolve({ ok: false, error: text, text });
-    }, wait);
-    pending.set(id, (raw) => {
+    let settled = false;
+    let timer = 0;
+    let poll = 0;
+    const finish = (raw: string) => {
+      if (settled) return;
+      settled = true;
       window.clearTimeout(timer);
+      window.clearInterval(poll);
+      pending.delete(id);
       resolve(parseToolResult(raw));
-    });
+    };
+    timer = window.setTimeout(() => finish(JSON.stringify({ ok: false, error: "That request timed out." })), wait);
+    poll = window.setInterval(() => {
+      const box = bag?.[kilnKey("box")] as Record<string, string> | undefined;
+      const hit = box?.[id];
+      if (typeof hit === "string" && hit.length) finish(hit);
+    }, 200);
+    pending.set(id, finish);
     try {
-      native(id, name, JSON.stringify(args));
+      const returned = call(id, name, JSON.stringify(args));
+      if (typeof returned === "string" && returned.startsWith("{")) finish(returned);
     } catch {
-      window.clearTimeout(timer);
-      pending.delete(id);
-      const text = "The phone could not run that request.";
-      resolve({ ok: false, error: text, text });
+      finish(JSON.stringify({ ok: false, error: "The phone could not run that request." }));
     }
   });
 }
@@ -266,7 +323,7 @@ export function settleTools(found: Map<number, { id: string; name: string; argum
     if (!/^[a-z_]{1,40}$/.test(name)) continue;
     let id = item.id.trim();
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) id = `call_${key}_${name}`.slice(0, 40);
-    const signature = item.signature && item.signature.length >= 8 ? item.signature.slice(0, 16000) : "";
+    const signature = item.signature && item.signature.length >= 8 && item.signature.length <= 80_000 ? item.signature : "";
     calls.push({ id, name, arguments: item.arguments.slice(0, 2000), ...(signature ? { signature } : {}) });
   }
   return calls;

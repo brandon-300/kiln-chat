@@ -38,7 +38,7 @@ const hardenOpts = {
   unicodeEscapeSequence: false,
   target: "browser",
   reservedNames: ["^__kiln", "^KilnNative"],
-  reservedStrings: ["__kilnHead", "__kilnChunk", "__kilnEnd", "__kilnBack", "__kilnInstall", "__kilnFetchPatched", "__kilnTool", "__kilnOnTool", "KilnNative"],
+  reservedStrings: ["__kilnHead", "__kilnChunk", "__kilnEnd", "__kilnBack", "__kilnInstall", "__kilnFetchPatched", "__kilnTool", "__kilnOnTool", "__kilnBox", "KilnNative", "kilnTool"],
 };
 
 function harden(code, sourceType) {
@@ -81,7 +81,9 @@ const bridge = harden(fs.readFileSync(path.resolve("android/bridge.js"), "utf8")
 assertBridge(bridge);
 let html = fs.readFileSync(htmlPath, "utf8");
 html = html.replace(/<script src="https:\/\/grok\.com\/grok-app-builder\/extensions\.js"[^>]*><\/script>/g, "");
-html = html.replace(/<head([^>]*)>/, `<head$1><script>${bridge}</script>`);
+const shim =
+  "<script>window.__kilnBox=window.__kilnBox||{};window.__kilnTool=function(id,b64){var text='';try{var bin=atob(b64);var out=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);text=new TextDecoder().decode(out);}catch(e){text='';}window.__kilnBox[id]=text;var fn=window.__kilnOnTool;if(typeof fn==='function')fn(id,text);};</script>";
+html = html.replace(/<head([^>]*)>/, `<head$1><script>${bridge}</script>${shim}`);
 html = html.replaceAll('src="/favicon.svg"', 'src="favicon.svg"');
 html = html.replaceAll('href="/favicon.svg"', 'href="favicon.svg"');
 fs.writeFileSync(path.join(root, "index.html"), html);
