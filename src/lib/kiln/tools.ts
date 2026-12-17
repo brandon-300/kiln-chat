@@ -8,7 +8,7 @@ export type ToolName =
   | "take_photo"
   | "get_location";
 
-export type ToolCall = { id: string; name: string; arguments: string };
+export type ToolCall = { id: string; name: string; arguments: string; signature?: string };
 
 export type ToolResult = { ok: boolean; error?: string; text: string; image?: { mime: "image/jpeg"; data: string } };
 
@@ -95,6 +95,10 @@ export function toolBlurb(name: string, args: Record<string, unknown>): string {
   if (name === "pick_image") return "Opens the system photo picker.";
   if (name === "take_photo") return "Opens the camera for one photo.";
   return "This request is not available.";
+}
+
+export function callableName(name: string): string {
+  return name.trim().replace(/^(?:default_api:)+/i, "").slice(0, 40);
 }
 
 export function knownTool(name: string): name is ToolName {
@@ -251,18 +255,19 @@ function parseToolResult(raw: string): ToolResult {
   return { ok: true, text };
 }
 
-export function settleTools(found: Map<number, { id: string; name: string; arguments: string }>): ToolCall[] {
+export function settleTools(found: Map<number, { id: string; name: string; arguments: string; signature?: string }>): ToolCall[] {
   const calls: ToolCall[] = [];
   const keys = [...found.keys()].sort((a, b) => a - b);
   for (const key of keys) {
     if (calls.length >= 2) break;
     const item = found.get(key);
     if (!item) continue;
-    const name = item.name.trim();
+    const name = callableName(item.name);
     if (!/^[a-z_]{1,40}$/.test(name)) continue;
     let id = item.id.trim();
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) id = `call_${key}_${name}`.slice(0, 40);
-    calls.push({ id, name, arguments: item.arguments.slice(0, 2000) });
+    const signature = item.signature && item.signature.length >= 8 ? item.signature.slice(0, 16000) : "";
+    calls.push({ id, name, arguments: item.arguments.slice(0, 2000), ...(signature ? { signature } : {}) });
   }
   return calls;
 }

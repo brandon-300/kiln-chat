@@ -44,6 +44,7 @@ import { readFiles, releaseBlob, takeBlob, turnsFromMessages } from "@/lib/kiln/
 import { Markdown } from "@/lib/kiln/markdown";
 import {
   bindToolResults,
+  callableName,
   checkedArgs,
   knownTool,
   prettyArgs,
@@ -392,32 +393,33 @@ export function KilnApp() {
           shown = shown.trim() || "Kiln stopped after three device requests.";
           break;
         }
-        const batch = calls.slice(0, 2);
+        const batch = calls.slice(0, 2).map((call) => ({ ...call, name: callableName(call.name) }));
         const shots: { mime: "image/jpeg"; data: string }[] = [];
         messages = [...messages, { role: "assistant", content: shown.slice(before.length).trim(), toolCalls: batch }];
         for (const call of batch) {
           if (ctrl.signal.aborted) break;
-          if (!knownTool(call.name)) {
-            pushToolLog({ at: Date.now(), name: call.name.slice(0, 40), decision: "error" });
-            messages.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify({ ok: false, error: "That tool is not available." }) });
+          const name = callableName(call.name);
+          if (!knownTool(name)) {
+            pushToolLog({ at: Date.now(), name: name.slice(0, 40), decision: "error" });
+            messages.push({ role: "tool", toolCallId: call.id, name, content: JSON.stringify({ ok: false, error: "That tool is not available." }) });
             continue;
           }
-          const checked = checkedArgs(call.name, call.arguments);
+          const checked = checkedArgs(name, call.arguments);
           if (!checked.ok) {
-            pushToolLog({ at: Date.now(), name: call.name, decision: "error" });
-            messages.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify({ ok: false, error: checked.error }) });
+            pushToolLog({ at: Date.now(), name, decision: "error" });
+            messages.push({ role: "tool", toolCallId: call.id, name, content: JSON.stringify({ ok: false, error: checked.error }) });
             continue;
           }
-          updateMessage(chatId, asstId, { content: shown.trim() || `Waiting for you to allow ${toolLabel(call.name)}.` });
-          const allowed = await confirmTool(call, ctrl.signal);
+          updateMessage(chatId, asstId, { content: shown.trim() || `Waiting for you to allow ${toolLabel(name)}.` });
+          const allowed = await confirmTool({ ...call, name }, ctrl.signal);
           if (!allowed) {
-            pushToolLog({ at: Date.now(), name: call.name, decision: "deny" });
-            messages.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify({ ok: false, error: "The user denied this request." }) });
+            pushToolLog({ at: Date.now(), name, decision: "deny" });
+            messages.push({ role: "tool", toolCallId: call.id, name, content: JSON.stringify({ ok: false, error: "The user denied this request." }) });
             continue;
           }
-          const result = await runDeviceTool(call.name, checked.args);
-          pushToolLog({ at: Date.now(), name: call.name, decision: result.ok ? "allow" : "error" });
-          messages.push({ role: "tool", toolCallId: call.id, name: call.name, content: result.text });
+          const result = await runDeviceTool(name, checked.args);
+          pushToolLog({ at: Date.now(), name, decision: result.ok ? "allow" : "error" });
+          messages.push({ role: "tool", toolCallId: call.id, name, content: result.text });
           if (result.image) shots.push(result.image);
         }
         if (shots.length) messages.push({ role: "user", content: "Photos from the allowed tools.", images: shots.slice(0, 2) });

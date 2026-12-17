@@ -64,10 +64,16 @@ async function errorText(res: Response, secret: string): Promise<string> {
       message?: string;
     };
     const nested = typeof json.error === "string" ? json.error : json.error?.message;
-    return scrub(nested || json.message || raw, secret);
+    return plainError(scrub(nested || json.message || raw, secret));
   } catch {
-    return scrub(raw || `Request failed (${res.status})`, secret);
+    return plainError(scrub(raw || `Request failed (${res.status})`, secret));
   }
+}
+
+function plainError(message: string): string {
+  if (/thought_signature|thoughtSignature/i.test(message)) return "The model couldn't continue after that device request. Try it once more.";
+  if (/high demand|overloaded|try again later/i.test(message)) return "That model is busy right now. Try again in a moment.";
+  return message;
 }
 
 function assertPublicHttps(raw: string): URL {
@@ -149,7 +155,7 @@ function splitSystem(messages: ChatTurn[]): { system: string; turns: ChatTurn[] 
 }
 
 type Emit = (text: string) => void;
-type ToolAcc = { id: string; name: string; arguments: string };
+type ToolAcc = { id: string; name: string; arguments: string; signature?: string };
 
 const IMAGE_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 
@@ -301,10 +307,25 @@ function geminiText(json: Record<string, unknown>): string {
   const parts = content?.parts;
   if (!Array.isArray(parts)) return "";
   return parts
-    .map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
-      ? (part as { text: string }).text
-      : ""))
+    .map((part) => {
+      if (!part || typeof part !== "object") return "";
+      const record = part as { text?: unknown; thought?: unknown; functionCall?: unknown };
+      if (record.thought === true || record.functionCall) return "";
+      return typeof record.text === "string" ? record.text : "";
+    })
     .join("");
+}
+
+function keptSignature(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const text = value.trim();
+  if (text.length < 8 || text.length > 16000) return "";
+  if (/[\u0000-\u001f]/.test(text)) return "";
+  return text;
+}
+
+function partSignature(part: Record<string, unknown>): string {
+  return keptSignature(part.thoughtSignature ?? part.thought_signature);
 }
 
 function absorbTools(json: Record<string, unknown>, wire: Wire, found: Map<number, ToolAcc>) {
@@ -347,9 +368,26 @@ function absorbTools(json: Record<string, unknown>, wire: Wire, found: Map<numbe
     if (!Array.isArray(parts)) return;
     parts.forEach((part, index) => {
       if (!part || typeof part !== "object") return;
-      const call = (part as { functionCall?: { name?: string; args?: unknown } }).functionCall;
-      if (!call || typeof call.name !== "string") return;
-      found.set(index, { id: "", name: call.name, arguments: JSON.stringify(call.args ?? {}).slice(0, 2000) });
+      const record = part as Record<string, unknown>;
+      const signature = partSignature(record);
+      const call = record.functionCall as { name?: string; args?: unknown } | undefined;
+      if (call && typeof call.name === "string") {
+        const current = found.get(index) ?? { id: "", name: "", arguments: "" };
+        current.name = call.name.slice(0, 80);
+        if (!current.arguments) current.arguments = JSON.stringify(call.args ?? {}).slice(0, 2000);
+        if (signature) current.signature = signature;
+        found.set(index, current);
+        return;
+      }
+      if (!signature) return;
+      const keys = [...found.keys()].sort((a, b) => a - b);
+      for (const key of keys) {
+        const item = found.get(key);
+        if (item && !item.signature) {
+          item.signature = signature;
+          break;
+        }
+      }
     });
     return;
   }
@@ -361,12 +399,22 @@ function absorbTools(json: Record<string, unknown>, wire: Wire, found: Map<numbe
   if (!Array.isArray(listed)) return;
   for (const item of listed) {
     if (!item || typeof item !== "object") continue;
-    const call = item as { index?: number; id?: string; function?: { name?: string; arguments?: string } };
+    const call = item as {
+      index?: number;
+      id?: string;
+      thought_signature?: unknown;
+      extra_content?: { google?: { thought_signature?: unknown } };
+      function?: { name?: string; arguments?: string; thought_signature?: unknown };
+    };
     const index = typeof call.index === "number" ? call.index : found.size;
     const current = found.get(index) ?? { id: "", name: "", arguments: "" };
     if (typeof call.id === "string" && call.id) current.id = call.id;
     if (typeof call.function?.name === "string") current.name += call.function.name;
     if (typeof call.function?.arguments === "string" && current.arguments.length < 2000) current.arguments += call.function.arguments;
+    const signature = keptSignature(
+      call.extra_content?.google?.thought_signature ?? call.thought_signature ?? call.function?.thought_signature,
+    );
+    if (signature) current.signature = signature;
     found.set(index, current);
   }
 }
@@ -396,6 +444,24 @@ function sseResponse(run: (send: (payload: Record<string, unknown>) => void) => 
       "X-Accel-Buffering": "no",
     },
   });
+}
+
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
+
+function busyUpstream(status: number, body: string): boolean {
+  return status === 429 || status === 503 || /high demand|overloaded|unavailable|try again later/i.test(body);
 }
 
 export function streamChat(
@@ -428,10 +494,18 @@ export function streamChat(
     };
     let res = await call(false, useTools);
     if (!res.ok && !next.probe && !signal?.aborted) {
-      const err = await res.clone().text();
-      if (useTools && /tool|function/i.test(err)) {
+      let err = await res.clone().text();
+      if (busyUpstream(res.status, err)) {
+        await pause(700, signal);
+        if (!signal?.aborted) {
+          res = await call(false, useTools);
+          if (!res.ok) err = await res.clone().text();
+        }
+      }
+      if (!res.ok && useTools && /tool|function/i.test(err) && !/thought_signature|thoughtSignature/i.test(err)) {
         useTools = false;
         res = await call(false, false);
+        if (!res.ok) err = await res.clone().text();
       }
       if (!res.ok && /temperature|max_tokens|max_completion_tokens/i.test(err)) {
         omitTemperature = true;
@@ -443,19 +517,24 @@ export function streamChat(
   });
 }
 
-function openaiMessage(message: ChatTurn): Record<string, unknown> {
+function openaiMessage(message: ChatTurn, model: string, provider: ProviderId): Record<string, unknown> {
   if (message.role === "tool") {
     return { role: "tool", tool_call_id: message.toolCallId || "", content: message.content.slice(0, 6000) };
   }
   if (message.toolCalls?.length) {
+    const gemini = provider === "openrouter" && /gemini/i.test(model);
     return {
       role: "assistant",
       content: message.content || "",
-      tool_calls: message.toolCalls.map((call) => ({
-        id: call.id,
-        type: "function",
-        function: { name: call.name, arguments: call.arguments || "{}" },
-      })),
+      tool_calls: message.toolCalls.map((call) => {
+        const entry: Record<string, unknown> = {
+          id: call.id,
+          type: "function",
+          function: { name: call.name, arguments: call.arguments || "{}" },
+        };
+        if (gemini && call.signature) entry.extra_content = { google: { thought_signature: call.signature } };
+        return entry;
+      }),
     };
   }
   return { role: message.role, content: openaiContent(message) };
@@ -512,15 +591,16 @@ function geminiContents(turns: ChatTurn[]): { role: string; parts: Record<string
       } catch {
         response = { result: turn.content.slice(0, 6000) };
       }
-      contents.push({
-        role: "user",
-        parts: [{ functionResponse: { name: turn.name || "tool", response } }],
-      });
+      const part = { functionResponse: { name: turn.name || "tool", response } };
+      const last = contents[contents.length - 1];
+      if (last?.role === "user" && last.parts.every((item) => "functionResponse" in item)) last.parts.push(part);
+      else contents.push({ role: "user", parts: [part] });
       continue;
     }
     if (turn.role === "assistant" && turn.toolCalls?.length) {
       const parts: Record<string, unknown>[] = [];
       if (turn.content.trim()) parts.push({ text: turn.content });
+      let signed = false;
       for (const call of turn.toolCalls) {
         let args: unknown = {};
         try {
@@ -528,7 +608,14 @@ function geminiContents(turns: ChatTurn[]): { role: string; parts: Record<string
         } catch {
           args = {};
         }
-        parts.push({ functionCall: { name: call.name, args } });
+        const part: Record<string, unknown> = { functionCall: { name: call.name, args } };
+        if (!signed) {
+          part.thoughtSignature = call.signature || "skip_thought_signature_validator";
+          signed = true;
+        } else if (call.signature) {
+          part.thoughtSignature = call.signature;
+        }
+        parts.push(part);
       }
       contents.push({ role: "model", parts });
       continue;
@@ -537,7 +624,8 @@ function geminiContents(turns: ChatTurn[]): { role: string; parts: Record<string
     const role = turn.role === "assistant" ? "model" : "user";
     const parts = geminiParts(turn) as Record<string, unknown>[];
     const last = contents[contents.length - 1];
-    if (last && last.role === role && !turn.toolCalls?.length) last.parts.push(...parts);
+    const lastIsTool = !!last?.parts.some((part) => "functionResponse" in part);
+    if (last && last.role === role && !turn.toolCalls?.length && !lastIsTool) last.parts.push(...parts);
     else contents.push({ role, parts });
   }
   return contents.length ? contents : [{ role: "user", parts: [{ text: " " }] }];
@@ -560,7 +648,7 @@ async function openaiRequest(
 ): Promise<Response> {
   const body: Record<string, unknown> = {
     model: input.model,
-    messages: input.messages.map((message) => openaiMessage(message)),
+    messages: input.messages.map((message) => openaiMessage(message, input.model, input.provider)),
     stream: true,
   };
   if (input.tools) {
@@ -877,9 +965,10 @@ function parseToolCalls(value: unknown): ToolCall[] {
     const id = (item as { id?: unknown }).id;
     const name = (item as { name?: unknown }).name;
     const args = (item as { arguments?: unknown }).arguments;
+    const signature = keptSignature((item as { signature?: unknown }).signature);
     if (typeof id !== "string" || typeof name !== "string" || typeof args !== "string") continue;
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(id) || !/^[a-z_]{1,40}$/.test(name)) continue;
-    calls.push({ id, name, arguments: args.slice(0, 2000) });
+    calls.push({ id, name, arguments: args.slice(0, 2000), ...(signature ? { signature } : {}) });
   }
   return calls;
 }
